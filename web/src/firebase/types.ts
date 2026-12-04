@@ -27,21 +27,22 @@ export interface FirestoreTimestampLike {
 /** Collection: users/{userId} */
 export interface UserProfile {
   uid: string;
-  displayName: string;
   username: string;
+  usernameLower: string;
+  displayName: string;
   email: string;
-  phoneNumber: string | null;
-  photoURL: string | null;
+  photoUrl: string | null;
   bio: string;
-  isOnline: boolean;
-  lastSeen: FirestoreTimestampLike;
-  settings: {
+  phoneNumber?: string | null;
+  isOnline?: boolean;
+  settings?: {
     readReceipts: boolean;
     lastSeenVisibility: LastSeenVisibility;
     notificationsEnabled: boolean;
   };
   createdAt: FirestoreTimestampLike;
   updatedAt: FirestoreTimestampLike;
+  lastSeen: FirestoreTimestampLike;
 }
 
 /** Subcollection: users/{userId}/devices/{deviceId} (private to owner) */
@@ -61,9 +62,11 @@ export interface BlockedUserRecord {
   createdAt: FirestoreTimestampLike;
 }
 
-/** Collection: usernames/{username} (enforces globally unique handles) */
+/** Collection: usernames/{usernameLower} (enforces globally unique handles) */
 export interface UsernameReservation {
   uid: string;
+  username: string;
+  usernameLower: string;
   createdAt: FirestoreTimestampLike;
 }
 

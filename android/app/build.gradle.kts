@@ -22,8 +22,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            val useEmulators = (project.findProperty("nexora.useEmulators") as String?)
+                ?.toBooleanStrictOrNull() ?: true
+            buildConfigField("Boolean", "USE_FIREBASE_EMULATORS", useEmulators.toString())
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("Boolean", "USE_FIREBASE_EMULATORS", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -70,6 +76,7 @@ if (!hasJlinkInCurrentJvm) {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
 
     implementation(platform(libs.androidx.compose.bom))
@@ -79,6 +86,8 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.coil.compose)
 
     // Firebase SDKs wired to android/app/google-services.json (nexora-messaging-app)
     implementation(platform(libs.firebase.bom))

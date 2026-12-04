@@ -20,26 +20,26 @@ This document defines the canonical backend data architecture for the **NEXORA**
 ## 2. Cloud Firestore Schema
 
 ### 2.1 `users/{userId}`
-Stores public/semi-public profile information for each authenticated user. Document ID **must equal** `request.auth.uid`.
+Stores profile information for each authenticated user. Document ID **must equal** `request.auth.uid`. Passwords are **never** stored in Firestore (explicitly rejected by `firestore.rules`).
 
 ```json
 {
   "uid": "string (immutable, matches auth.uid)",
+  "username": "string (3..30 chars, [A-Za-z0-9_.])",
+  "usernameLower": "string (lowercase username, matches usernames/{usernameLower})",
   "displayName": "string (1..80 chars)",
-  "username": "string (3..30 chars, lowercase [a-z0-9_.])",
   "email": "string",
-  "phoneNumber": "string | null",
-  "photoURL": "string | null",
+  "photoUrl": "string | null",
   "bio": "string (0..250 chars)",
-  "isOnline": "boolean",
-  "lastSeen": "Timestamp",
+  "isOnline": "boolean (optional)",
   "settings": {
     "readReceipts": "boolean",
     "lastSeenVisibility": "'everyone' | 'contacts' | 'nobody'",
     "notificationsEnabled": "boolean"
   },
   "createdAt": "Timestamp (immutable)",
-  "updatedAt": "Timestamp"
+  "updatedAt": "Timestamp",
+  "lastSeen": "Timestamp"
 }
 ```
 

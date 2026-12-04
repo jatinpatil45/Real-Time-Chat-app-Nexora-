@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Lock, Mail, Moon, Sun } from 'lucide-react';
-import {
-  Button,
-  Input,
-  NexoraLogo,
-  PhaseBanner,
-} from '../design-system/components';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun } from 'lucide-react';
+import { Badge, Button, Input, NexoraLogo } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
+import { useAuth } from '../auth/AuthContext';
+import {
+  loginUser,
+  mapFirebaseError,
+  requestPasswordReset,
+  validateEmail,
+  validatePassword,
+} from '../firebase/authService';
 import type { AppSection } from '../navigation/useAppRoute';
 
 interface LoginScreenProps {
@@ -15,39 +18,63 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { isEmulatorMode } = useAuth();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [emailError, setEmailError] = useState('');
   const [passwordError, setPasswordError] = useState('');
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (event: React.FormEvent) => {
+  // Password reset mode
+  const [resetMode, setResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
+
+  const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
-    let valid = true;
+    const eErr = validateEmail(email) ?? '';
+    const pErr = validatePassword(password) ?? '';
+    setEmailError(eErr);
+    setPasswordError(pErr);
+    setFormError(null);
 
-    if (!email.trim() || !email.includes('@')) {
-      setEmailError('Enter a valid email address.');
-      valid = false;
-    } else {
-      setEmailError('');
+    if (eErr || pErr) return;
+
+    setSubmitting(true);
+    try {
+      await loginUser(email, password);
+      onNavigate('messages');
+    } catch (err) {
+      setFormError(mapFirebaseError(err));
+    } finally {
+      setSubmitting(false);
     }
+  };
 
-    if (password.length < 8) {
-      setPasswordError('Password must be at least 8 characters.');
-      valid = false;
-    } else {
-      setPasswordError('');
+  const handlePasswordReset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const targetEmail = resetEmail.trim() || email.trim();
+    const err = validateEmail(targetEmail);
+    setResetError(err);
+    setResetSuccess(null);
+    if (err) return;
+
+    setResetting(true);
+    try {
+      await requestPasswordReset(targetEmail);
+      setResetSuccess(
+        `Password reset email sent to ${targetEmail}. Check your inbox (or Firebase Emulator logs in local mode).`,
+      );
+    } catch (e) {
+      setResetError(mapFirebaseError(e));
+    } finally {
+      setResetting(false);
     }
-
-    if (!valid) {
-      setStatusMessage(null);
-      return;
-    }
-
-    setStatusMessage(
-      'Firebase Authentication will be wired in Phase 2 (project: nexora-messaging-app). No fake login session was created. Use "Preview Workspace UI" below to inspect the app screens.',
-    );
   };
 
   return (
@@ -55,6 +82,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
       <header className="nx-auth-topbar">
         <NexoraLogo size={36} showWordmark />
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Badge variant={isEmulatorMode ? 'subtle' : 'success'}>
+            {isEmulatorMode ? 'Firebase Emulator' : 'Firebase Cloud'}
+          </Badge>
           <button
             type="button"
             className="nx-icon-btn"
@@ -64,123 +94,230 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
           >
             {resolvedTheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => onNavigate('messages')}
-            leftIcon={<ArrowRight size={15} />}
-          >
-            Preview Workspace UI
-          </Button>
         </div>
       </header>
 
       <main className="nx-auth-center">
         <div className="nx-auth-card">
-          <div>
-            <h1
-              style={{
-                margin: 0,
-                fontFamily: 'var(--nx-font-display)',
-                fontSize: 26,
-                fontWeight: 700,
-                color: 'var(--nx-text-primary)',
-              }}
-            >
-              Welcome back
-            </h1>
-            <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-              Sign in to continue to your NEXORA workspace.
-            </p>
-          </div>
+          {!resetMode ? (
+            <>
+              <div>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontFamily: 'var(--nx-font-display)',
+                    fontSize: 26,
+                    fontWeight: 700,
+                    color: 'var(--nx-text-primary)',
+                  }}
+                >
+                  Welcome back
+                </h1>
+                <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
+                  Sign in with your NEXORA email and password.
+                </p>
+              </div>
 
-          <PhaseBanner message="Login UI foundation only. Real Firebase Authentication will be enabled in Phase 2." />
+              <form
+                onSubmit={handleLogin}
+                style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+              >
+                <Input
+                  label="Email address"
+                  type="email"
+                  placeholder="name@company.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  error={emailError}
+                  leadingIcon={<Mail size={16} />}
+                  autoComplete="email"
+                />
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <Input
-              label="Email address"
-              type="email"
-              placeholder="name@company.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              error={emailError}
-              leadingIcon={<Mail size={16} />}
-              autoComplete="email"
-            />
+                <Input
+                  label="Password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  error={passwordError}
+                  leadingIcon={<Lock size={16} />}
+                  autoComplete="current-password"
+                  trailingAction={
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--nx-text-secondary)',
+                        display: 'inline-flex',
+                      }}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  }
+                />
 
-            <Input
-              label="Password"
-              type={showPassword ? 'text' : 'password'}
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              error={passwordError}
-              leadingIcon={<Lock size={16} />}
-              autoComplete="current-password"
-              trailingAction={
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -6 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetEmail(email);
+                      setResetError(null);
+                      setResetSuccess(null);
+                      setResetMode(true);
+                    }}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--nx-brand)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      padding: 0,
+                    }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+
+                {formError && (
+                  <div
+                    role="alert"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--nx-radius-md)',
+                      backgroundColor: 'var(--nx-danger-bg)',
+                      color: 'var(--nx-danger)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
+                <Button type="submit" variant="primary" size="lg" fullWidth disabled={submitting}>
+                  {submitting ? 'Signing in...' : 'Sign In'}
+                </Button>
+              </form>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 13.5,
+                  color: 'var(--nx-text-secondary)',
+                  paddingTop: 8,
+                  borderTop: '1px solid var(--nx-border)',
+                }}
+              >
+                <span>New to NEXORA?</span>
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => onNavigate('register')}
                   style={{
                     border: 'none',
                     background: 'transparent',
-                    color: 'var(--nx-text-secondary)',
-                    display: 'inline-flex',
+                    color: 'var(--nx-brand)',
+                    fontWeight: 600,
+                    padding: '6px 0',
                   }}
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  Create an account
                 </button>
-              }
-            />
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontFamily: 'var(--nx-font-display)',
+                    fontSize: 24,
+                    fontWeight: 700,
+                    color: 'var(--nx-text-primary)',
+                  }}
+                >
+                  Reset your password
+                </h1>
+                <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
+                  Enter your account email and we will send a Firebase password reset link.
+                </p>
+              </div>
 
-            {statusMessage && <PhaseBanner title="Not Connected Yet" message={statusMessage} />}
+              <form
+                onSubmit={handlePasswordReset}
+                style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+              >
+                <Input
+                  label="Account email"
+                  type="email"
+                  placeholder="name@company.com"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  leadingIcon={<KeyRound size={16} />}
+                  autoComplete="email"
+                />
 
-            <Button type="submit" variant="primary" size="lg" fullWidth>
-              Sign In
-            </Button>
+                {resetError && (
+                  <div
+                    role="alert"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--nx-radius-md)',
+                      backgroundColor: 'var(--nx-danger-bg)',
+                      color: 'var(--nx-danger)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{resetError}</span>
+                  </div>
+                )}
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="lg"
-              fullWidth
-              onClick={() =>
-                setStatusMessage(
-                  'Google Sign-In OAuth will be connected to Firebase Auth in Phase 2.',
-                )
-              }
-            >
-              Continue with Google
-            </Button>
-          </form>
+                {resetSuccess && (
+                  <div
+                    role="status"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--nx-radius-md)',
+                      backgroundColor: 'rgba(22, 196, 127, 0.14)',
+                      color: 'var(--nx-online)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{resetSuccess}</span>
+                  </div>
+                )}
 
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: 13.5,
-              color: 'var(--nx-text-secondary)',
-              paddingTop: 4,
-              borderTop: '1px solid var(--nx-border)',
-            }}
-          >
-            <span>New to NEXORA?</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('register')}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--nx-brand)',
-                fontWeight: 600,
-                padding: '6px 0',
-              }}
-            >
-              Create an account
-            </button>
-          </div>
+                <Button type="submit" variant="primary" size="lg" fullWidth disabled={resetting}>
+                  {resetting ? 'Sending reset link...' : 'Send Reset Email'}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  fullWidth
+                  onClick={() => setResetMode(false)}
+                >
+                  Back to Sign In
+                </Button>
+              </form>
+            </>
+          )}
         </div>
       </main>
     </div>

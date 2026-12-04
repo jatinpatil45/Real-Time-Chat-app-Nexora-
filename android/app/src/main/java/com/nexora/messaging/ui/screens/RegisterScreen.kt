@@ -41,32 +41,35 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.nexora.messaging.auth.AuthUiState
+import com.nexora.messaging.auth.AuthValidation
 import com.nexora.messaging.ui.components.NexoraLogo
-import com.nexora.messaging.ui.components.NexoraPhaseBanner
 import com.nexora.messaging.ui.components.NexoraPrimaryButton
+import com.nexora.messaging.ui.components.NexoraStatusBanner
 import com.nexora.messaging.ui.components.NexoraTextField
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 
-private val UsernameRegex = Regex("^[a-z0-9_.]{3,30}$")
-
 @Composable
 fun RegisterScreen(
+    uiState: AuthUiState,
+    onRegister: (displayName: String, username: String, email: String, password: String) -> Unit,
+    onClearMessages: () -> Unit,
     onToggleTheme: () -> Unit,
-    onNavigateToLogin: () -> Unit,
-    onOpenWorkspacePreview: () -> Unit
+    onNavigateToLogin: () -> Unit
 ) {
     val colors = NexoraThemeDefaults.colors
     var displayName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     var nameError by remember { mutableStateOf<String?>(null) }
     var usernameError by remember { mutableStateOf<String?>(null) }
     var emailError by remember { mutableStateOf<String?>(null) }
     var passwordError by remember { mutableStateOf<String?>(null) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var confirmError by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -83,17 +86,12 @@ fun RegisterScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             NexoraLogo(iconSize = 36.dp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onToggleTheme) {
-                    Icon(
-                        imageVector = if (colors.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "Toggle Light or Dark theme",
-                        tint = colors.textPrimary
-                    )
-                }
-                TextButton(onClick = onOpenWorkspacePreview) {
-                    Text(text = "Preview UI", color = colors.brandPrimary)
-                }
+            IconButton(onClick = onToggleTheme) {
+                Icon(
+                    imageVector = if (colors.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                    contentDescription = "Toggle Light or Dark theme",
+                    tint = colors.textPrimary
+                )
             }
         }
 
@@ -114,15 +112,11 @@ fun RegisterScreen(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "One NEXORA identity across Android and Web.",
+                        text = "Reserve your unique NEXORA username across Android and Web.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
                 }
-
-                NexoraPhaseBanner(
-                    message = "Registration UI foundation only. Real Firebase Auth account creation connects in Phase 2."
-                )
 
                 NexoraTextField(
                     label = "Full name",
@@ -134,12 +128,12 @@ fun RegisterScreen(
                 )
 
                 NexoraTextField(
-                    label = "Username",
+                    label = "Unique username",
                     value = username,
-                    onValueChange = { username = it.lowercase() },
+                    onValueChange = { username = it },
                     placeholder = "alex.mercer",
                     leadingIcon = Icons.Outlined.AlternateEmail,
-                    helperText = "Lowercase a-z, 0-9, _ or . (3-30 chars)",
+                    helperText = "3-30 chars (letters, numbers, _ or .). Case-insensitive uniqueness.",
                     error = usernameError
                 )
 
@@ -173,35 +167,41 @@ fun RegisterScreen(
                     }
                 )
 
-                if (statusNotice != null) {
-                    NexoraPhaseBanner(title = "Not Connected Yet", message = statusNotice!!)
+                NexoraTextField(
+                    label = "Confirm password",
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it },
+                    placeholder = "Re-enter your password",
+                    leadingIcon = Icons.Outlined.Lock,
+                    error = confirmError,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+
+                if (uiState.errorMessage != null) {
+                    NexoraStatusBanner(message = uiState.errorMessage, isError = true)
                 }
 
                 NexoraPrimaryButton(
-                    text = "Create Account",
+                    text = if (uiState.isSubmitting) "Creating account..." else "Create Account",
+                    enabled = !uiState.isSubmitting,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        nameError = if (displayName.trim().length < 2) {
-                            "Display name must be at least 2 characters."
-                        } else null
-                        usernameError = if (!UsernameRegex.matches(username.trim())) {
-                            "Use 3-30 lowercase letters, numbers, _ or ."
-                        } else null
-                        emailError = if (email.isBlank() || !email.contains("@")) {
-                            "Enter a valid email address."
-                        } else null
-                        passwordError = if (password.length < 8) {
-                            "Password must be at least 8 characters."
-                        } else null
+                        nameError = AuthValidation.validateDisplayName(displayName)
+                        usernameError = AuthValidation.validateUsername(username)
+                        emailError = AuthValidation.validateEmail(email)
+                        passwordError = AuthValidation.validatePassword(password)
+                        confirmError = if (confirmPassword != password) "Passwords do not match." else null
 
-                        statusNotice = if (
+                        if (
                             nameError == null &&
                             usernameError == null &&
                             emailError == null &&
-                            passwordError == null
+                            passwordError == null &&
+                            confirmError == null
                         ) {
-                            "Firebase Auth signup and Firestore username reservation connect in Phase 2. No fake account was created."
-                        } else null
+                            onRegister(displayName, username, email, password)
+                        }
                     }
                 )
 
@@ -215,7 +215,12 @@ fun RegisterScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
-                    TextButton(onClick = onNavigateToLogin) {
+                    TextButton(
+                        onClick = {
+                            onClearMessages()
+                            onNavigateToLogin()
+                        }
+                    ) {
                         Text(text = "Sign in", color = colors.brandPrimary)
                     }
                 }

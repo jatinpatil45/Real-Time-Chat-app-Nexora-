@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 const AVATAR_GRADIENTS = [
   'linear-gradient(135deg, #2563EB, #1D4ED8)',
@@ -36,6 +36,7 @@ const SIZE_MAP: Record<AvatarSize, { px: number; font: number; dot: number }> = 
 
 interface AvatarProps {
   name: string;
+  photoUrl?: string | null;
   size?: AvatarSize;
   online?: boolean;
   ringColor?: string;
@@ -43,12 +44,18 @@ interface AvatarProps {
 
 export const Avatar: React.FC<AvatarProps> = ({
   name,
+  photoUrl,
   size = 'md',
   online,
   ringColor = 'var(--nx-bg-panel)',
 }) => {
   const dims = SIZE_MAP[size];
   const gradient = AVATAR_GRADIENTS[hashName(name)];
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoUrl]);
 
   return (
     <div
@@ -59,25 +66,41 @@ export const Avatar: React.FC<AvatarProps> = ({
         flexShrink: 0,
       }}
     >
-      <div
-        aria-label={name}
-        style={{
-          width: '100%',
-          height: '100%',
-          borderRadius: 'var(--nx-radius-pill)',
-          background: gradient,
-          color: '#FFFFFF',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontWeight: 700,
-          fontSize: dims.font,
-          letterSpacing: '0.02em',
-          userSelect: 'none',
-        }}
-      >
-        {getInitials(name)}
-      </div>
+      {photoUrl && !imgFailed ? (
+        <img
+          src={photoUrl}
+          alt={name}
+          onError={() => setImgFailed(true)}
+          style={{
+            width: '100%',
+            height: '100%',
+            borderRadius: 'var(--nx-radius-pill)',
+            objectFit: 'cover',
+            display: 'block',
+            border: '1px solid var(--nx-border)',
+          }}
+        />
+      ) : (
+        <div
+          aria-label={name}
+          style={{
+            width: '100%',
+            height: '100%',
+            borderRadius: 'var(--nx-radius-pill)',
+            background: gradient,
+            color: '#FFFFFF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontWeight: 700,
+            fontSize: dims.font,
+            letterSpacing: '0.02em',
+            userSelect: 'none',
+          }}
+        >
+          {getInitials(name)}
+        </div>
+      )}
       {online && (
         <span
           title="Online"

@@ -22,8 +22,16 @@ service cloud.firestore {
       return val == null || (val is string && val.size() <= maxLen);
     }
 
-    function isValidUsername(name) {
+    function isValidUsernameDisplay(name) {
+      return name is string && name.matches('^[A-Za-z0-9_.]{3,30}$');
+    }
+
+    function isValidUsernameLower(name) {
       return name is string && name.matches('^[a-z0-9_.]{3,30}$');
+    }
+
+    function hasNoForbiddenSecretFields(data) {
+      return !data.keys().hasAny(['password', 'passwordHash', 'secret', 'privateKey']);
     }
 
     function isValidUserSettings(settings) {
@@ -31,6 +39,24 @@ service cloud.firestore {
         && settings.readReceipts is bool
         && settings.notificationsEnabled is bool
         && settings.lastSeenVisibility in ['everyone', 'contacts', 'nobody'];
+    }
+
+    function isValidUserProfileFields(data, userId) {
+      return hasNoForbiddenSecretFields(data)
+        && data.uid == userId
+        && isValidString(data.displayName, 1, 80)
+        && isValidUsernameDisplay(data.username)
+        && isValidUsernameLower(data.usernameLower)
+        && data.username.lower() == data.usernameLower
+        && isValidString(data.email, 3, 254)
+        && isValidOptionalString(data.photoUrl, 2048)
+        && data.bio is string && data.bio.size() <= 250
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastSeen is timestamp
+        && (!('phoneNumber' in data.keys()) || isValidOptionalString(data.phoneNumber, 30))
+        && (!('isOnline' in data.keys()) || data.isOnline is bool)
+        && (!('settings' in data.keys()) || isValidUserSettings(data.settings));
     }
 
     function getChat(chatId) {
@@ -66,27 +92,20 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isSignedIn();
 
+      // Atomic username reservation check via getAfter() guarantees every profile
+      // owns its unique lowercase username reservation in usernames/{usernameLower}.
       allow create: if isOwner(userId)
-        && request.resource.data.uid == userId
-        && isValidString(request.resource.data.displayName, 1, 80)
-        && isValidUsername(request.resource.data.username)
-        && request.resource.data.email is string
-        && isValidOptionalString(request.resource.data.phoneNumber, 30)
-        && isValidOptionalString(request.resource.data.photoURL, 2048)
-        && isValidOptionalString(request.resource.data.bio, 250)
-        && request.resource.data.isOnline is bool
-        && isValidUserSettings(request.resource.data.settings);
+        && isValidUserProfileFields(request.resource.data, userId)
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId;
 
       allow update: if isOwner(userId)
+        && isValidUserProfileFields(request.resource.data, userId)
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.createdAt == resource.data.createdAt
-        && isValidString(request.resource.data.displayName, 1, 80)
-        && isValidUsername(request.resource.data.username)
-        && isValidOptionalString(request.resource.data.phoneNumber, 30)
-        && isValidOptionalString(request.resource.data.photoURL, 2048)
-        && isValidOptionalString(request.resource.data.bio, 250)
-        && request.resource.data.isOnline is bool
-        && isValidUserSettings(request.resource.data.settings);
+        && (
+          request.resource.data.usernameLower == resource.data.usernameLower
+          || getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId
+        );
 
       allow delete: if isOwner(userId);
 
@@ -111,15 +130,18 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Globally Unique Usernames Reservation Index
+    // Globally Unique Usernames Reservation Index (keyed by usernameLower)
     // -------------------------------------------------------------------------
-    match /usernames/{username} {
+    match /usernames/{usernameLower} {
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-        && isValidUsername(username)
-        && request.resource.data.uid == request.auth.uid;
+        && isValidUsernameLower(usernameLower)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.usernameLower == usernameLower
+        && request.resource.data.createdAt is timestamp;
 
+      // Immutable once claimed; to change username, delete old + create new atomically
       allow update: if false;
 
       allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;

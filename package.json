@@ -10,6 +10,7 @@
     "emulators:start": "firebase emulators:start --import=./emulator-data --export-on-exit",
     "emulators:start:fresh": "firebase emulators:start",
     "test:rules": "firebase emulators:exec --only firestore,database,storage \"node --test tests/security-rules.test.mjs\"",
+    "test:auth": "firebase emulators:exec --only auth,firestore,storage \"node --test tests/auth-flows.test.mjs\"",
     "functions:build": "npm --prefix functions run build",
     "deploy:free": "firebase deploy --only firestore:rules,firestore:indexes,database"
   },

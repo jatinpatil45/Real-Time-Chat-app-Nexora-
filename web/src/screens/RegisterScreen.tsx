@@ -1,56 +1,71 @@
 import React, { useState } from 'react';
-import { ArrowRight, AtSign, Eye, EyeOff, Lock, Mail, Moon, Sun, User } from 'lucide-react';
-import {
-  Button,
-  Input,
-  NexoraLogo,
-  PhaseBanner,
-} from '../design-system/components';
+import { AlertCircle, AtSign, Eye, EyeOff, Lock, Mail, Moon, Sun, User } from 'lucide-react';
+import { Badge, Button, Input, NexoraLogo } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
+import { useAuth } from '../auth/AuthContext';
+import {
+  mapFirebaseError,
+  registerUser,
+  validateDisplayName,
+  validateEmail,
+  validatePassword,
+  validateUsername,
+} from '../firebase/authService';
 import type { AppSection } from '../navigation/useAppRoute';
 
 interface RegisterScreenProps {
   onNavigate: (section: AppSection) => void;
 }
 
-const USERNAME_REGEX = /^[a-z0-9_.]{3,30}$/;
-
 export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { isEmulatorMode } = useAuth();
+
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const nextErrors: Record<string, string> = {};
 
-    if (!displayName.trim() || displayName.trim().length < 2) {
-      nextErrors.displayName = 'Display name must be at least 2 characters.';
-    }
-    if (!USERNAME_REGEX.test(username.trim())) {
-      nextErrors.username = 'Use 3–30 lowercase letters, numbers, underscores, or dots.';
-    }
-    if (!email.trim() || !email.includes('@')) {
-      nextErrors.email = 'Enter a valid email address.';
-    }
-    if (password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.';
+    const nameErr = validateDisplayName(displayName);
+    const unameErr = validateUsername(username);
+    const emailErr = validateEmail(email);
+    const passErr = validatePassword(password);
+
+    if (nameErr) nextErrors.displayName = nameErr;
+    if (unameErr) nextErrors.username = unameErr;
+    if (emailErr) nextErrors.email = emailErr;
+    if (passErr) nextErrors.password = passErr;
+    if (confirmPassword !== password) {
+      nextErrors.confirmPassword = 'Passwords do not match.';
     }
 
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
-      setStatusMessage(null);
-      return;
-    }
+    setFormError(null);
+    if (Object.keys(nextErrors).length > 0) return;
 
-    setStatusMessage(
-      'Account registration and unique username reservation (Firestore usernames/{handle}) will be connected in Phase 2. No fake account was created.',
-    );
+    setSubmitting(true);
+    try {
+      await registerUser({
+        displayName,
+        username,
+        email,
+        password,
+      });
+      onNavigate('messages');
+    } catch (err) {
+      setFormError(mapFirebaseError(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -58,6 +73,9 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
       <header className="nx-auth-topbar">
         <NexoraLogo size={36} showWordmark />
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Badge variant={isEmulatorMode ? 'subtle' : 'success'}>
+            {isEmulatorMode ? 'Firebase Emulator' : 'Firebase Cloud'}
+          </Badge>
           <button
             type="button"
             className="nx-icon-btn"
@@ -67,14 +85,6 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
           >
             {resolvedTheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => onNavigate('messages')}
-            leftIcon={<ArrowRight size={15} />}
-          >
-            Preview Workspace UI
-          </Button>
         </div>
       </header>
 
@@ -93,11 +103,9 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               Create your account
             </h1>
             <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-              One unified NEXORA identity for Web and Android.
+              Reserve your unique NEXORA handle across Web and Android.
             </p>
           </div>
-
-          <PhaseBanner message="Registration UI foundation only. Real Firebase Auth signup will be enabled in Phase 2." />
 
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <Input
@@ -107,16 +115,18 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               onChange={(e) => setDisplayName(e.target.value)}
               error={errors.displayName}
               leadingIcon={<User size={16} />}
+              autoComplete="name"
             />
 
             <Input
-              label="Username"
+              label="Unique username"
               placeholder="alex.mercer"
               value={username}
-              onChange={(e) => setUsername(e.target.value.toLowerCase())}
+              onChange={(e) => setUsername(e.target.value)}
               error={errors.username}
-              helperText="Matches Firestore schema: lowercase a-z, 0-9, _ or ."
+              helperText="Reserved atomically (case-insensitive uniqueness via Firestore transaction)."
               leadingIcon={<AtSign size={16} />}
+              autoComplete="username"
             />
 
             <Input
@@ -156,10 +166,38 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               }
             />
 
-            {statusMessage && <PhaseBanner title="Not Connected Yet" message={statusMessage} />}
+            <Input
+              label="Confirm password"
+              type={showPassword ? 'text' : 'password'}
+              placeholder="Re-enter your password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              error={errors.confirmPassword}
+              leadingIcon={<Lock size={16} />}
+              autoComplete="new-password"
+            />
 
-            <Button type="submit" variant="primary" size="lg" fullWidth>
-              Create Account
+            {formError && (
+              <div
+                role="alert"
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--nx-radius-md)',
+                  backgroundColor: 'var(--nx-danger-bg)',
+                  color: 'var(--nx-danger)',
+                  fontSize: 13,
+                }}
+              >
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <Button type="submit" variant="primary" size="lg" fullWidth disabled={submitting}>
+              {submitting ? 'Creating account...' : 'Create Account'}
             </Button>
           </form>
 
@@ -170,7 +208,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               alignItems: 'center',
               fontSize: 13.5,
               color: 'var(--nx-text-secondary)',
-              paddingTop: 4,
+              paddingTop: 8,
               borderTop: '1px solid var(--nx-border)',
             }}
           >

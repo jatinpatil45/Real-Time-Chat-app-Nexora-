@@ -1,6 +1,9 @@
 package com.nexora.messaging.ui.navigation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -8,19 +11,25 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -28,6 +37,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.nexora.messaging.auth.AuthViewModel
+import com.nexora.messaging.ui.components.NexoraLogo
 import com.nexora.messaging.ui.screens.ChatListScreen
 import com.nexora.messaging.ui.screens.ContactsScreen
 import com.nexora.messaging.ui.screens.ConversationScreen
@@ -65,11 +76,72 @@ private val BottomTabs = listOf(
 )
 
 @Composable
-fun NexoraApp() {
+fun NexoraApp(
+    authViewModel: AuthViewModel = viewModel()
+) {
     var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
+    val authState by authViewModel.uiState.collectAsState()
 
     NexoraTheme(themeMode = themeMode) {
         val colors = NexoraThemeDefaults.colors
+        val toggleTheme: () -> Unit = {
+            themeMode = if (colors.isDark) ThemeMode.LIGHT else ThemeMode.DARK
+        }
+
+        // 1. Session restoration splash screen (prevents auth flicker)
+        if (authState.isInitializing) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.bgCanvas),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+            ) {
+                NexoraLogo(iconSize = 46.dp)
+                CircularProgressIndicator(color = colors.brandPrimary)
+                Text(
+                    text = "Restoring your NEXORA session...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            return@NexoraTheme
+        }
+
+        // 2. Unauthenticated Auth Graph (strictly protects all app screens)
+        if (authState.firebaseUser == null) {
+            val authNav = rememberNavController()
+            NavHost(
+                navController = authNav,
+                startDestination = NexoraRoutes.LOGIN
+            ) {
+                composable(NexoraRoutes.LOGIN) {
+                    LoginScreen(
+                        uiState = authState,
+                        onLogin = { email, password -> authViewModel.login(email, password) },
+                        onSendPasswordReset = { email -> authViewModel.sendPasswordReset(email) },
+                        onClearMessages = { authViewModel.clearMessages() },
+                        onToggleTheme = toggleTheme,
+                        onNavigateToRegister = { authNav.navigate(NexoraRoutes.REGISTER) }
+                    )
+                }
+
+                composable(NexoraRoutes.REGISTER) {
+                    RegisterScreen(
+                        uiState = authState,
+                        onRegister = { name, username, email, password ->
+                            authViewModel.register(name, username, email, password)
+                        },
+                        onClearMessages = { authViewModel.clearMessages() },
+                        onToggleTheme = toggleTheme,
+                        onNavigateToLogin = { authNav.popBackStack() }
+                    )
+                }
+            }
+            return@NexoraTheme
+        }
+
+        // 3. Protected Main Application Graph (authenticated users only)
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
@@ -80,10 +152,6 @@ fun NexoraApp() {
             NexoraRoutes.PROFILE,
             NexoraRoutes.SETTINGS
         )
-
-        val toggleTheme: () -> Unit = {
-            themeMode = if (colors.isDark) ThemeMode.LIGHT else ThemeMode.DARK
-        }
 
         Scaffold(
             containerColor = colors.bgCanvas,
@@ -98,6 +166,7 @@ fun NexoraApp() {
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
+                                    authViewModel.clearMessages()
                                     navController.navigate(tab.route) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
@@ -132,30 +201,6 @@ fun NexoraApp() {
                     navController = navController,
                     startDestination = NexoraRoutes.CHATS
                 ) {
-                    composable(NexoraRoutes.LOGIN) {
-                        LoginScreen(
-                            onToggleTheme = toggleTheme,
-                            onNavigateToRegister = { navController.navigate(NexoraRoutes.REGISTER) },
-                            onOpenWorkspacePreview = {
-                                navController.navigate(NexoraRoutes.CHATS) {
-                                    popUpTo(NexoraRoutes.LOGIN) { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-
-                    composable(NexoraRoutes.REGISTER) {
-                        RegisterScreen(
-                            onToggleTheme = toggleTheme,
-                            onNavigateToLogin = { navController.navigate(NexoraRoutes.LOGIN) },
-                            onOpenWorkspacePreview = {
-                                navController.navigate(NexoraRoutes.CHATS) {
-                                    popUpTo(NexoraRoutes.REGISTER) { inclusive = true }
-                                }
-                            }
-                        )
-                    }
-
                     composable(NexoraRoutes.CHATS) {
                         ChatListScreen(
                             onOpenConversation = { chatId ->
@@ -187,16 +232,25 @@ fun NexoraApp() {
 
                     composable(NexoraRoutes.PROFILE) {
                         ProfileScreen(
-                            onOpenLoginPreview = { navController.navigate(NexoraRoutes.LOGIN) }
+                            uiState = authState,
+                            onUpdateProfile = { name, bio, username ->
+                                authViewModel.updateProfile(name, bio, username)
+                            },
+                            onUploadPhoto = { bytes, mimeType ->
+                                authViewModel.uploadProfilePhoto(bytes, mimeType)
+                            },
+                            onResendVerification = { authViewModel.resendVerificationEmail() },
+                            onRefreshVerification = { authViewModel.refreshEmailVerification() },
+                            onLogout = { authViewModel.logout() }
                         )
                     }
 
                     composable(NexoraRoutes.SETTINGS) {
                         SettingsScreen(
+                            uiState = authState,
                             themeMode = themeMode,
                             onThemeModeChange = { themeMode = it },
-                            onOpenLoginPreview = { navController.navigate(NexoraRoutes.LOGIN) },
-                            onOpenRegisterPreview = { navController.navigate(NexoraRoutes.REGISTER) }
+                            onLogout = { authViewModel.logout() }
                         )
                     }
                 }

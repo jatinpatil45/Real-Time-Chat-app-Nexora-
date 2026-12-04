@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -36,11 +39,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 import kotlin.math.abs
 
@@ -109,6 +114,7 @@ fun NexoraLogo(
 @Composable
 fun NexoraAvatar(
     name: String,
+    photoUrl: String? = null,
     size: Dp = 46.dp,
     online: Boolean = false,
     ringColor: Color = NexoraThemeDefaults.colors.bgPanel
@@ -117,20 +123,26 @@ fun NexoraAvatar(
     val gradient = AvatarGradients[abs(name.hashCode()) % AvatarGradients.size]
 
     Box(modifier = Modifier.size(size)) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(gradient)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initialsFor(name),
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.33f).sp
+        if (!photoUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = photoUrl,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .border(1.dp, colors.border, CircleShape),
+                error = {
+                    InitialsCircle(name = name, size = size, gradient = gradient)
+                },
+                loading = {
+                    InitialsCircle(name = name, size = size, gradient = gradient)
+                }
             )
+        } else {
+            InitialsCircle(name = name, size = size, gradient = gradient)
         }
+
         if (online) {
             val dotSize = (size.value * 0.27f).coerceIn(10f, 16f).dp
             Box(
@@ -142,6 +154,24 @@ fun NexoraAvatar(
                     .border(2.dp, ringColor, CircleShape)
             )
         }
+    }
+}
+
+@Composable
+private fun InitialsCircle(name: String, size: Dp, gradient: List<Color>) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape)
+            .background(Brush.linearGradient(gradient)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initialsFor(name),
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * 0.33f).sp
+        )
     }
 }
 
@@ -279,11 +309,13 @@ fun NexoraTextField(
 fun NexoraPrimaryButton(
     text: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val colors = NexoraThemeDefaults.colors
     Button(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
@@ -300,11 +332,13 @@ fun NexoraPrimaryButton(
 fun NexoraSecondaryButton(
     text: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val colors = NexoraThemeDefaults.colors
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colors.border),
@@ -313,6 +347,29 @@ fun NexoraSecondaryButton(
             contentColor = colors.textPrimary
         ),
         contentPadding = PaddingValues(horizontal = 20.dp)
+    ) {
+        Text(text = text, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+fun NexoraDangerButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val colors = NexoraThemeDefaults.colors
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.danger.copy(alpha = 0.14f),
+            contentColor = colors.danger
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp)
     ) {
         Text(text = text, style = MaterialTheme.typography.labelLarge)
     }
@@ -337,9 +394,45 @@ fun NexoraUnreadBadge(count: Int) {
 }
 
 @Composable
+fun NexoraStatusBanner(
+    message: String,
+    isError: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = NexoraThemeDefaults.colors
+    val tint = if (isError) colors.danger else colors.online
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = tint.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(18.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = tint
+            )
+        }
+    }
+}
+
+@Composable
 fun NexoraPhaseBanner(
     message: String,
-    title: String = "Phase 1 UI Foundation",
+    title: String = "NEXORA Notice",
     modifier: Modifier = Modifier
 ) {
     val colors = NexoraThemeDefaults.colors

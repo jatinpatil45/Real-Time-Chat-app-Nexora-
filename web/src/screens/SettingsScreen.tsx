@@ -1,12 +1,8 @@
 import React, { useState } from 'react';
-import { Bell, Database, Eye, LogIn, Monitor, Moon, Shield, Sun, UserPlus } from 'lucide-react';
-import {
-  Badge,
-  Button,
-  PhaseBanner,
-  Switch,
-} from '../design-system/components';
+import { Bell, Database, Eye, LogOut, Monitor, Moon, Shield, Sun } from 'lucide-react';
+import { Badge, Button, Switch } from '../design-system/components';
 import { useTheme, type ThemePreference } from '../design-system/ThemeContext';
+import { useAuth } from '../auth/AuthContext';
 import type { AppSection } from '../navigation/useAppRoute';
 
 interface SettingsScreenProps {
@@ -26,9 +22,15 @@ const THEME_OPTIONS: Array<{
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) => {
   const { preference, resolvedTheme, setPreference } = useTheme();
+  const { user, profile, emailVerified, isEmulatorMode, logout } = useAuth();
   const [readReceipts, setReadReceipts] = useState(true);
   const [pushPreview, setPushPreview] = useState(true);
   const [showOnlineStatus, setShowOnlineStatus] = useState(true);
+
+  const handleSignOut = async () => {
+    await logout();
+    onNavigate('login');
+  };
 
   return (
     <main className="nx-page-panel" aria-label="Settings">
@@ -45,7 +47,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) =>
             Settings
           </h1>
           <p style={{ margin: '4px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-            Customize appearance, privacy controls, and inspect backend readiness.
+            Customize appearance, privacy preferences, and manage your session.
           </p>
         </div>
 
@@ -105,7 +107,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) =>
           </div>
         </section>
 
-        {/* Privacy & Notifications Controls (UI State) */}
+        {/* Privacy & Notifications */}
         <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Privacy & Notifications</h2>
 
@@ -169,20 +171,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) =>
           ))}
         </section>
 
-        {/* Firebase Backend Status */}
-        <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Database size={18} style={{ color: 'var(--nx-brand)' }} />
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Firebase Backend Status</h2>
-          </div>
-          <div style={{ fontSize: 13, color: 'var(--nx-text-secondary)', lineHeight: 1.6 }}>
-            Project ID: <code>nexora-messaging-app</code> · Firestore: <code>asia-south1</code> ·
-            Realtime Database: <code>asia-southeast1</code> · Plan: <strong>Spark (Free)</strong>
-          </div>
-          <PhaseBanner message="Preference toggles update local UI state in Phase 1 and will sync to Firestore users/{uid}.settings in Phase 2." />
-        </section>
-
-        {/* Quick Links to Auth UI Screens */}
+        {/* Authenticated Session & Backend Info */}
         <section
           className="nx-card"
           style={{
@@ -190,33 +179,30 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) =>
             flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 12,
+            gap: 14,
           }}
         >
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>Authentication Screens (Phase 1 UI)</div>
-            <div style={{ fontSize: 12.5, color: 'var(--nx-text-secondary)' }}>
-              Inspect the Login and Registration screen foundations anytime.
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <Database size={18} style={{ color: 'var(--nx-brand)', flexShrink: 0 }} />
+            <div style={{ fontSize: 13, color: 'var(--nx-text-secondary)', lineHeight: 1.55 }}>
+              <div style={{ fontWeight: 700, color: 'var(--nx-text-primary)' }}>
+                Signed in as {profile?.displayName || user?.email} (@{profile?.username || '—'})
+              </div>
+              <div>
+                Backend: <strong>{isEmulatorMode ? 'Local Emulator Suite' : 'Firebase Cloud'}</strong>{' '}
+                · Project: <code>nexora-messaging-app</code> · Email:{' '}
+                <strong>{emailVerified ? 'Verified' : 'Unverified'}</strong>
+              </div>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <Button
-              variant="secondary"
-              size="sm"
-              leftIcon={<LogIn size={15} />}
-              onClick={() => onNavigate('login')}
-            >
-              Login Screen
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<UserPlus size={15} />}
-              onClick={() => onNavigate('register')}
-            >
-              Register Screen
-            </Button>
-          </div>
+          <Button
+            variant="danger"
+            size="sm"
+            leftIcon={<LogOut size={15} />}
+            onClick={handleSignOut}
+          >
+            Sign Out
+          </Button>
         </section>
       </div>
     </main>

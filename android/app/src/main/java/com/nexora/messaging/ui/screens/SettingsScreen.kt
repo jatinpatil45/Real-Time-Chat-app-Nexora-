@@ -35,18 +35,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
-import com.nexora.messaging.ui.components.NexoraPhaseBanner
-import com.nexora.messaging.ui.components.NexoraPrimaryButton
-import com.nexora.messaging.ui.components.NexoraSecondaryButton
+import com.nexora.messaging.auth.AuthUiState
+import com.nexora.messaging.ui.components.NexoraDangerButton
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 import com.nexora.messaging.ui.theme.ThemeMode
 
 @Composable
 fun SettingsScreen(
+    uiState: AuthUiState,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onOpenLoginPreview: () -> Unit,
-    onOpenRegisterPreview: () -> Unit
+    onLogout: () -> Unit
 ) {
     val colors = NexoraThemeDefaults.colors
     var readReceipts by remember { mutableStateOf(true) }
@@ -169,7 +168,7 @@ fun SettingsScreen(
             }
         }
 
-        // Backend Info & Auth Screen Links
+        // Session & Backend Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -178,36 +177,28 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Firebase Backend & Auth Screens",
+                    text = "Account & Backend",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Project: nexora-messaging-app · Package: com.nexora.messaging · Plan: Spark (Free)",
+                    text = "Signed in as ${uiState.profile?.displayName ?: uiState.firebaseUser?.email.orEmpty()} (@${uiState.profile?.username.orEmpty()})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Mode: ${if (uiState.isEmulatorMode) "Local Firebase Emulator Suite" else "Firebase Cloud"} · Project: nexora-messaging-app",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
-                NexoraPhaseBanner(
-                    message = "Local toggles demonstrate Phase 1 UI state and will sync to Cloud Firestore in Phase 2."
+                NexoraDangerButton(
+                    text = "Sign Out",
+                    onClick = onLogout,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    NexoraSecondaryButton(
-                        text = "Login UI",
-                        onClick = onOpenLoginPreview,
-                        modifier = Modifier.weight(1f)
-                    )
-                    NexoraPrimaryButton(
-                        text = "Register UI",
-                        onClick = onOpenRegisterPreview,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
             }
         }
 

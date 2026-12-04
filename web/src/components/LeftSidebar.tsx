@@ -6,12 +6,12 @@ import {
   Settings,
   Sun,
   Moon,
-  LogIn,
+  LogOut,
 } from 'lucide-react';
 import { Avatar, Badge, NexoraLogo } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
+import { useAuth } from '../auth/AuthContext';
 import type { AppSection } from '../navigation/useAppRoute';
-import { PREVIEW_CURRENT_USER } from '../data/uiPreviewData';
 
 interface LeftSidebarProps {
   activeSection: AppSection;
@@ -36,13 +36,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onNavigate,
 }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { user, profile, logout } = useAuth();
+
+  const displayName = profile?.displayName || user?.displayName || 'NEXORA User';
+  const handle = profile?.username ? `@${profile.username}` : user?.email || '';
+  const photoUrl = profile?.photoUrl ?? user?.photoURL ?? null;
+
+  const handleSignOut = async () => {
+    await logout();
+    onNavigate('login');
+  };
 
   return (
     <aside className="nx-sidebar" aria-label="Primary navigation">
       <div>
         <div className="nx-sidebar-brand">
           <div className="nx-sidebar-label">
-            <NexoraLogo size={34} showWordmark subtitle="Phase 1 UI" />
+            <NexoraLogo size={34} showWordmark />
           </div>
           <div style={{ display: 'none' }} className="nx-tablet-logo-only">
             <NexoraLogo size={34} showWordmark={false} />
@@ -95,12 +105,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <button
           type="button"
           className="nx-nav-item"
-          onClick={() => onNavigate('login')}
-          title="View Login & Registration UI"
+          onClick={handleSignOut}
+          title="Sign out"
         >
           <span className="nx-nav-item-left">
-            <LogIn size={18} />
-            <span className="nx-sidebar-label">Auth UI Preview</span>
+            <LogOut size={18} />
+            <span className="nx-sidebar-label">Sign Out</span>
           </span>
         </button>
 
@@ -121,7 +131,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           }}
         >
           <Avatar
-            name={PREVIEW_CURRENT_USER.displayName}
+            name={displayName}
+            photoUrl={photoUrl}
             size="sm"
             online
             ringColor="var(--nx-bg-elevated)"
@@ -137,10 +148,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 textOverflow: 'ellipsis',
               }}
             >
-              {PREVIEW_CURRENT_USER.displayName}
+              {displayName}
             </div>
-            <div style={{ fontSize: 11.5, color: 'var(--nx-text-secondary)' }}>
-              @{PREVIEW_CURRENT_USER.username}
+            <div
+              style={{
+                fontSize: 11.5,
+                color: 'var(--nx-text-secondary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {handle}
             </div>
           </div>
         </button>
