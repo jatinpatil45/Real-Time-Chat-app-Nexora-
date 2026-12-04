@@ -1,0 +1,20 @@
+{
+  "name": "nexora-firebase-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Firebase backend configuration, security rules, local Cloud Functions, and Emulator Suite tests for NEXORA messaging app",
+  "scripts": {
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:typecheck": "npm --prefix web run typecheck",
+    "emulators:start": "firebase emulators:start --import=./emulator-data --export-on-exit",
+    "emulators:start:fresh": "firebase emulators:start",
+    "test:rules": "firebase emulators:exec --only firestore,database,storage \"node --test tests/security-rules.test.mjs\"",
+    "functions:build": "npm --prefix functions run build",
+    "deploy:free": "firebase deploy --only firestore:rules,firestore:indexes,database"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.0.0"
+  }
+}

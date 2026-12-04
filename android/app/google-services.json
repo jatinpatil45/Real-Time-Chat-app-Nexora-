@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "922224501052",
+    "firebase_url": "https://nexora-messaging-app-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "nexora-messaging-app",
+    "storage_bucket": "nexora-messaging-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:922224501052:android:94540f906f9ac1f7b3fe39",
+        "android_client_info": {
+          "package_name": "com.nexora.messaging"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAhkwxbeUhY9s4RenjI-by_8bvzonGhg3I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

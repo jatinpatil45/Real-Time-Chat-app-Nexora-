@@ -1,0 +1,57 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "status": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['state', 'lastChanged', 'platform'])",
+        "state": {
+          ".validate": "newData.isString() && (newData.val() === 'online' || newData.val() === 'offline')"
+        },
+        "lastChanged": {
+          ".validate": "newData.isNumber()"
+        },
+        "platform": {
+          ".validate": "newData.isString() && (newData.val() === 'web' || newData.val() === 'android')"
+        },
+        "connections": {
+          "$connId": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "chatMembers": {
+      "$chatId": {
+        ".read": "auth != null && data.child(auth.uid).val() === true",
+        ".write": "auth != null && ((!data.exists() && newData.child(auth.uid).val() === true) || data.child(auth.uid).val() === true)",
+        "$memberUid": {
+          ".validate": "newData.isBoolean() && newData.val() === true"
+        }
+      }
+    },
+    "typing": {
+      "$chatId": {
+        ".read": "auth != null && root.child('chatMembers').child($chatId).child(auth.uid).val() === true",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && root.child('chatMembers').child($chatId).child(auth.uid).val() === true",
+          ".validate": "newData.hasChildren(['isTyping', 'updatedAt'])",
+          "isTyping": {
+            ".validate": "newData.isBoolean()"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber()"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    }
+  }
+}

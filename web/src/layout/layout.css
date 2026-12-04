@@ -1,0 +1,433 @@
+/* ============================================================================
+ * NEXORA Web Responsive Layout Styles
+ * Desktop (>= 1024px): 3-column layout (Sidebar + Chat List + Conversation)
+ * Tablet (768-1023px): Compact Left Rail + 2-column split
+ * Mobile (< 768px): Bottom Nav Bar + Full-screen Chat List / Conversation push
+ * ============================================================================ */
+
+.nx-shell {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background-color: var(--nx-bg-canvas);
+}
+
+/* Column 1: Left Navigation Sidebar */
+.nx-sidebar {
+  width: 232px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background-color: var(--nx-bg-sidebar);
+  border-right: 1px solid var(--nx-border);
+  padding: 20px 14px;
+  transition: width var(--nx-transition), background-color var(--nx-transition);
+}
+
+.nx-sidebar-brand {
+  padding: 2px 8px 20px;
+}
+
+.nx-sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nx-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--nx-radius-md);
+  background: transparent;
+  color: var(--nx-text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color var(--nx-transition), color var(--nx-transition);
+}
+
+.nx-nav-item:hover {
+  background-color: var(--nx-bg-hover);
+  color: var(--nx-text-primary);
+}
+
+.nx-nav-item[data-active='true'] {
+  background-color: var(--nx-brand-container);
+  color: var(--nx-brand);
+  font-weight: 600;
+}
+
+.nx-nav-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.nx-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--nx-border);
+}
+
+/* Main Workspace Container (Columns 2 & 3 or Full View) */
+.nx-workspace {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Column 2: Chat List Panel */
+.nx-chatlist-panel {
+  width: 344px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--nx-bg-panel);
+  border-right: 1px solid var(--nx-border);
+  height: 100%;
+}
+
+.nx-chatlist-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nx-chat-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--nx-radius-lg);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--nx-transition), border-color var(--nx-transition);
+}
+
+.nx-chat-row:hover {
+  background-color: var(--nx-bg-hover);
+}
+
+.nx-chat-row[data-selected='true'] {
+  background-color: var(--nx-brand-container);
+  border-color: var(--nx-border);
+}
+
+/* Column 3: Conversation Panel */
+.nx-conversation-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  height: 100%;
+  background-color: var(--nx-bg-canvas);
+}
+
+.nx-conversation-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.nx-conversation-header {
+  height: 70px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background-color: var(--nx-bg-sidebar);
+  border-bottom: 1px solid var(--nx-border);
+}
+
+.nx-messages-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nx-composer-area {
+  padding: 12px 20px 18px;
+  background-color: var(--nx-bg-canvas);
+}
+
+.nx-composer-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 16px;
+  border-radius: var(--nx-radius-pill);
+  background-color: var(--nx-bg-panel);
+  border: 1px solid var(--nx-border);
+  box-shadow: var(--nx-shadow-sm);
+}
+
+/* Optional Right Contact Inspector Drawer (Toggleable) */
+.nx-inspector {
+  width: 286px;
+  flex-shrink: 0;
+  background-color: var(--nx-bg-sidebar);
+  border-left: 1px solid var(--nx-border);
+  padding: 22px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Full Page Panels (Contacts, Profile, Settings) */
+.nx-page-panel {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  background-color: var(--nx-bg-canvas);
+  padding: 28px 32px;
+}
+
+.nx-page-inner {
+  max-width: 860px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.nx-card {
+  background-color: var(--nx-bg-panel);
+  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-radius-lg);
+  padding: 20px;
+  box-shadow: var(--nx-shadow-sm);
+}
+
+.nx-icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--nx-radius-pill);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--nx-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--nx-transition), color var(--nx-transition);
+}
+
+.nx-icon-btn:hover {
+  background-color: var(--nx-bg-elevated);
+  color: var(--nx-text-primary);
+}
+
+.nx-mobile-back {
+  display: none;
+}
+
+/* Mobile Bottom Navigation */
+.nx-mobile-bottom-nav {
+  display: none;
+}
+
+/* Auth Pages */
+.nx-auth-page {
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(circle at 12% 14%, rgba(26, 107, 255, 0.12), transparent 40%),
+    radial-gradient(circle at 88% 82%, rgba(22, 196, 127, 0.08), transparent 36%),
+    var(--nx-bg-canvas);
+  padding: 20px;
+}
+
+.nx-auth-topbar {
+  max-width: 1040px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nx-auth-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 0;
+}
+
+.nx-auth-card {
+  width: 100%;
+  max-width: 448px;
+  background-color: var(--nx-bg-panel);
+  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-radius-xl);
+  padding: 32px;
+  box-shadow: var(--nx-shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ============================================================================
+ * Tablet Breakpoint (768px - 1099px): Compact Left Navigation Rail
+ * ============================================================================ */
+@media (max-width: 1099px) and (min-width: 768px) {
+  .nx-sidebar {
+    width: 76px;
+    padding: 18px 10px;
+    align-items: center;
+  }
+
+  .nx-sidebar-brand {
+    padding: 0 0 16px;
+  }
+
+  .nx-sidebar-label,
+  .nx-sidebar-user-meta {
+    display: none !important;
+  }
+
+  .nx-tablet-logo-only {
+    display: flex !important;
+  }
+
+  .nx-nav-item {
+    justify-content: center;
+    padding: 0;
+    width: 48px;
+    height: 48px;
+  }
+
+  .nx-chatlist-panel {
+    width: 300px;
+  }
+
+  .nx-inspector {
+    display: none;
+  }
+}
+
+/* ============================================================================
+ * Mobile Breakpoint (< 768px): Bottom Nav + Push Conversation View
+ * ============================================================================ */
+@media (max-width: 767px) {
+  .nx-shell {
+    flex-direction: column;
+  }
+
+  .nx-sidebar {
+    display: none;
+  }
+
+  .nx-workspace {
+    height: calc(100vh - 68px);
+  }
+
+  .nx-workspace[data-mobile-thread-open='true'] {
+    height: 100vh;
+  }
+
+  .nx-chatlist-panel {
+    width: 100%;
+    border-right: none;
+  }
+
+  .nx-workspace[data-mobile-thread-open='true'] .nx-chatlist-panel {
+    display: none;
+  }
+
+  .nx-workspace[data-mobile-thread-open='false'] .nx-conversation-wrap {
+    display: none;
+  }
+
+  .nx-inspector {
+    display: none;
+  }
+
+  .nx-mobile-back {
+    display: inline-flex;
+  }
+
+  .nx-page-panel {
+    padding: 18px 16px 28px;
+  }
+
+  .nx-conversation-header {
+    padding: 0 12px;
+  }
+
+  .nx-messages-scroll {
+    padding: 16px 14px;
+  }
+
+  .nx-composer-area {
+    padding: 10px 12px 14px;
+  }
+
+  .nx-mobile-bottom-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    height: 68px;
+    flex-shrink: 0;
+    background-color: var(--nx-bg-sidebar);
+    border-top: 1px solid var(--nx-border);
+    padding: 0 8px;
+  }
+
+  .nx-mobile-bottom-nav[data-hidden='true'] {
+    display: none;
+  }
+
+  .nx-mobile-tab {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 54px;
+    border: none;
+    border-radius: var(--nx-radius-md);
+    background: transparent;
+    color: var(--nx-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .nx-mobile-tab[data-active='true'] {
+    color: var(--nx-brand);
+    background-color: var(--nx-brand-container);
+  }
+
+  .nx-auth-card {
+    padding: 24px 20px;
+  }
+}

@@ -1,0 +1,45 @@
+# Environment & secrets (NEVER commit service account private keys!)
+.env
+.env.local
+.env.*.local
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Firebase CLI & Emulator logs / local data
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+database-debug.log*
+storage-debug.log*
+pubsub-debug.log*
+ui-debug.log*
+auth-debug.log*
+emulator-data/
+
+# Node / TypeScript
+node_modules/
+dist/
+build/
+coverage/
+functions/lib/
+*.tsbuildinfo
+npm-debug.log*
+
+# Android
+local.properties
+.gradle/
+android/.idea/
+android/build/
+android/app/build/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

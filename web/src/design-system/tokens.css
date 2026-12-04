@@ -1,0 +1,159 @@
+/* ============================================================================
+ * NEXORA Design System — Unified Tokens (Light & Dark Themes)
+ * Matches docs/DESIGN_SYSTEM.md and Android NexoraTheme 1:1
+ * ============================================================================ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Brand */
+  --nx-brand: #1a6bff;
+  --nx-brand-hover: #1458db;
+  --nx-brand-container: #e8f0ff;
+  --nx-on-brand: #ffffff;
+
+  /* Surfaces */
+  --nx-bg-canvas: #f6f8fb;
+  --nx-bg-sidebar: #ffffff;
+  --nx-bg-panel: #ffffff;
+  --nx-bg-elevated: #f0f3f8;
+  --nx-bg-hover: #f3f6fb;
+
+  /* Message Bubbles */
+  --nx-bubble-in: #eef2f7;
+  --nx-bubble-in-text: #0f172a;
+  --nx-bubble-out: #1a6bff;
+  --nx-bubble-out-text: #ffffff;
+
+  /* Text */
+  --nx-text-primary: #0f172a;
+  --nx-text-secondary: #64748b;
+  --nx-text-muted: #94a3b8;
+
+  /* Borders & Semantic */
+  --nx-border: #e5eaf2;
+  --nx-online: #16c47f;
+  --nx-danger: #ef4444;
+  --nx-danger-bg: rgba(239, 68, 68, 0.1);
+  --nx-warning: #d97706;
+  --nx-warning-bg: rgba(245, 158, 11, 0.12);
+  --nx-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --nx-shadow-md: 0 10px 30px rgba(15, 23, 42, 0.07);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Brand */
+  --nx-brand: #2b7fff;
+  --nx-brand-hover: #4d94ff;
+  --nx-brand-container: #162c54;
+  --nx-on-brand: #ffffff;
+
+  /* Surfaces (Deep Midnight Obsidian / Navy) */
+  --nx-bg-canvas: #0b1120;
+  --nx-bg-sidebar: #0e1628;
+  --nx-bg-panel: #111b30;
+  --nx-bg-elevated: #192642;
+  --nx-bg-hover: #15223b;
+
+  /* Message Bubbles */
+  --nx-bubble-in: #16233e;
+  --nx-bubble-in-text: #f1f5f9;
+  --nx-bubble-out: #2563eb;
+  --nx-bubble-out-text: #ffffff;
+
+  /* Text */
+  --nx-text-primary: #f1f5f9;
+  --nx-text-secondary: #94a3b8;
+  --nx-text-muted: #64748b;
+
+  /* Borders & Semantic */
+  --nx-border: #1e2d4a;
+  --nx-online: #16c47f;
+  --nx-danger: #f87171;
+  --nx-danger-bg: rgba(248, 113, 113, 0.14);
+  --nx-warning: #fbbf24;
+  --nx-warning-bg: rgba(251, 191, 36, 0.14);
+  --nx-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --nx-shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+:root {
+  --nx-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --nx-font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --nx-radius-sm: 8px;
+  --nx-radius-md: 12px;
+  --nx-radius-lg: 16px;
+  --nx-radius-xl: 22px;
+  --nx-radius-pill: 9999px;
+
+  --nx-space-1: 4px;
+  --nx-space-2: 8px;
+  --nx-space-3: 12px;
+  --nx-space-4: 16px;
+  --nx-space-5: 20px;
+  --nx-space-6: 24px;
+  --nx-space-8: 32px;
+
+  --nx-transition: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  font-family: var(--nx-font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  background-color: var(--nx-bg-canvas);
+  color: var(--nx-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nx-brand);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--nx-border);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--nx-text-muted);
+}
