@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -10,6 +11,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   startAfter,
   updateDoc,
   where,
@@ -19,7 +21,23 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './config';
-import type { ChatDocument, ChatMessage, ReplyToSnapshot, UserProfile } from './types';
+import {
+  uploadChatMediaWithProgress,
+  uploadGroupAvatarWithProgress,
+  type MediaMessageKind,
+} from './mediaService';
+import {
+  addChatMembersInRtdb,
+  removeChatMemberInRtdb,
+  syncChatMembersInRtdb,
+} from './presence';
+import type {
+  ChatDocument,
+  ChatMessage,
+  ReplyToSnapshot,
+  UserChatPrefs,
+  UserProfile,
+} from './types';
 
 export const MESSAGE_PAGE_SIZE = 25;
 const BASE64_DATA_URI_REGEX = /data:[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+;base64,/i;
@@ -43,10 +61,6 @@ export function validateMessageText(text: string): string | null {
   return null;
 }
 
-/**
- * Searches registered NEXORA users by username prefix (case-insensitive via usernameLower).
- * When query is blank, returns up to 20 discoverable users ordered by usernameLower.
- */
 export async function searchUsersByUsername(
   searchText: string,
   excludeUid: string,
@@ -72,7 +86,7 @@ export async function searchUsersByUsername(
 
 /**
  * Atomically retrieves an existing 1:1 private chat or creates one with a deterministic
- * chatId (dm_<minUid>_<maxUid>) so duplicate private conversations cannot occur.
+ * dm_<minUid>_<maxUid> ID, and mirrors membership to RTDB for typing indicators.
  */
 export async function getOrCreatePrivateChat(
   currentUid: string,
@@ -88,9 +102,7 @@ export async function getOrCreatePrivateChat(
 
   await runTransaction(db, async (tx) => {
     const existing = await tx.get(chatRef);
-    if (existing.exists()) {
-      return;
-    }
+    if (existing.exists()) return;
 
     const now = serverTimestamp();
     tx.set(chatRef, {
@@ -101,22 +113,211 @@ export async function getOrCreatePrivateChat(
       lastMessageType: null,
       lastMessageSenderId: null,
       lastMessageAt: null,
-      unreadCounts: {
-        [members[0]]: 0,
-        [members[1]]: 0,
-      },
+      unreadCounts: { [members[0]]: 0, [members[1]]: 0 },
+      deliveredCursors: {},
+      readCursors: {},
       createdBy: currentUid,
       createdAt: now,
       updatedAt: now,
     });
   });
 
+  await syncChatMembersInRtdb(chatId, members);
   return chatId;
 }
 
-/**
- * Subscribes in real time to all chats the user is a member of, ordered by recent activity.
- */
+// ============================================================================
+// PHASE 5 — GROUP CHAT MANAGEMENT
+// ============================================================================
+export async function createGroupChat(params: {
+  creatorUid: string;
+  name: string;
+  description?: string;
+  memberUids: string[];
+  avatarFile?: File | null;
+  onProgress?: (percent: number) => void;
+}): Promise<string> {
+  const cleanName = params.name.trim();
+  const cleanDesc = (params.description ?? '').trim();
+  if (cleanName.length < 1 || cleanName.length > 100) {
+    throw new Error('Group name must be between 1 and 100 characters.');
+  }
+  if (cleanDesc.length > 500) {
+    throw new Error('Group description must be 500 characters or fewer.');
+  }
+
+  const uniqueMembers = Array.from(new Set([params.creatorUid, ...params.memberUids]));
+  if (uniqueMembers.length < 2) {
+    throw new Error('Select at least one other member to create a group.');
+  }
+
+  const rawId = doc(collection(db, 'chats')).id;
+  const chatId = `grp_${rawId}`;
+  const chatRef = doc(db, 'chats', chatId);
+  const now = serverTimestamp();
+
+  const unreadCounts: Record<string, number> = {};
+  for (const uid of uniqueMembers) {
+    unreadCounts[uid] = 0;
+  }
+
+  await setDoc(chatRef, {
+    chatId,
+    type: 'group',
+    members: uniqueMembers,
+    adminIds: [params.creatorUid],
+    name: cleanName,
+    description: cleanDesc,
+    photoUrl: null,
+    lastMessage: `Group "${cleanName}" created`,
+    lastMessageType: 'system',
+    lastMessageSenderId: params.creatorUid,
+    lastMessageAt: now,
+    unreadCounts,
+    deliveredCursors: {},
+    readCursors: {},
+    createdBy: params.creatorUid,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await syncChatMembersInRtdb(chatId, uniqueMembers);
+
+  if (params.avatarFile) {
+    const photoUrl = await uploadGroupAvatarWithProgress({
+      chatId,
+      file: params.avatarFile,
+      onProgress: params.onProgress,
+    });
+    await updateDoc(chatRef, { photoUrl, updatedAt: serverTimestamp() });
+  }
+
+  return chatId;
+}
+
+export async function updateGroupDetails(params: {
+  chatId: string;
+  name: string;
+  description: string;
+  avatarFile?: File | null;
+  onProgress?: (percent: number) => void;
+}): Promise<void> {
+  const cleanName = params.name.trim();
+  const cleanDesc = params.description.trim();
+  if (cleanName.length < 1 || cleanName.length > 100) {
+    throw new Error('Group name must be 1–100 characters.');
+  }
+  if (cleanDesc.length > 500) {
+    throw new Error('Group description must be 500 characters or fewer.');
+  }
+
+  const patch: Record<string, unknown> = {
+    name: cleanName,
+    description: cleanDesc,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.avatarFile) {
+    patch.photoUrl = await uploadGroupAvatarWithProgress({
+      chatId: params.chatId,
+      file: params.avatarFile,
+      onProgress: params.onProgress,
+    });
+  }
+
+  await updateDoc(doc(db, 'chats', params.chatId), patch);
+}
+
+export async function addGroupMembers(chatId: string, newMemberUids: string[]): Promise<void> {
+  if (newMemberUids.length === 0) return;
+  const chatRef = doc(db, 'chats', chatId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(chatRef);
+    if (!snap.exists()) throw new Error('Group not found.');
+    const data = snap.data() as ChatDocument;
+    const mergedMembers = Array.from(new Set([...data.members, ...newMemberUids]));
+    const nextUnread = { ...(data.unreadCounts ?? {}) };
+    for (const uid of newMemberUids) {
+      if (typeof nextUnread[uid] !== 'number') nextUnread[uid] = 0;
+    }
+    tx.update(chatRef, {
+      members: mergedMembers,
+      unreadCounts: nextUnread,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await addChatMembersInRtdb(chatId, newMemberUids);
+}
+
+export async function removeGroupMember(chatId: string, targetUid: string): Promise<void> {
+  const chatRef = doc(db, 'chats', chatId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(chatRef);
+    if (!snap.exists()) throw new Error('Group not found.');
+    const data = snap.data() as ChatDocument;
+    const nextMembers = data.members.filter((m) => m !== targetUid);
+    const nextAdmins = (data.adminIds ?? []).filter((a) => a !== targetUid);
+    if (nextMembers.length === 0 || nextAdmins.length === 0) {
+      throw new Error('Group must retain at least one admin.');
+    }
+    tx.update(chatRef, {
+      members: nextMembers,
+      adminIds: nextAdmins,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await removeChatMemberInRtdb(chatId, targetUid);
+}
+
+export async function setGroupAdminRole(
+  chatId: string,
+  targetUid: string,
+  makeAdmin: boolean,
+): Promise<void> {
+  const chatRef = doc(db, 'chats', chatId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(chatRef);
+    if (!snap.exists()) throw new Error('Group not found.');
+    const data = snap.data() as ChatDocument;
+    const currentAdmins = new Set(data.adminIds ?? []);
+    if (makeAdmin) {
+      currentAdmins.add(targetUid);
+    } else {
+      currentAdmins.delete(targetUid);
+      if (currentAdmins.size === 0) {
+        throw new Error('At least one admin must remain in the group.');
+      }
+    }
+    tx.update(chatRef, {
+      adminIds: Array.from(currentAdmins),
+      updatedAt: serverTimestamp(),
+    });
+  });
+}
+
+export async function leaveGroupChat(chatId: string, uid: string): Promise<void> {
+  const chatRef = doc(db, 'chats', chatId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(chatRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as ChatDocument;
+    const nextMembers = data.members.filter((m) => m !== uid);
+    let nextAdmins = (data.adminIds ?? []).filter((a) => a !== uid);
+    if (nextMembers.length > 0 && nextAdmins.length === 0) {
+      nextAdmins = [nextMembers[0]];
+    }
+    tx.update(chatRef, {
+      members: nextMembers,
+      adminIds: nextAdmins,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await removeChatMemberInRtdb(chatId, uid);
+}
+
+// ============================================================================
+// REAL-TIME LISTENERS & PAGINATION
+// ============================================================================
 export function subscribeUserChats(
   uid: string,
   onChats: (chats: ChatDocument[]) => void,
@@ -128,29 +329,20 @@ export function subscribeUserChats(
     orderBy('updatedAt', 'desc'),
     limit(50),
   );
-
   return onSnapshot(
     q,
-    (snap) => {
-      const chats = snap.docs.map((d) => d.data() as ChatDocument);
-      onChats(chats);
-    },
+    (snap) => onChats(snap.docs.map((d) => d.data() as ChatDocument)),
     (err) => onError?.(err),
   );
 }
 
-/**
- * Subscribes to a single user profile document in real time.
- */
 export function subscribeUserProfile(
   uid: string,
   onProfile: (profile: UserProfile | null) => void,
 ): Unsubscribe {
   return onSnapshot(
     doc(db, 'users', uid),
-    (snap) => {
-      onProfile(snap.exists() ? (snap.data() as UserProfile) : null);
-    },
+    (snap) => onProfile(snap.exists() ? (snap.data() as UserProfile) : null),
     () => onProfile(null),
   );
 }
@@ -166,10 +358,6 @@ export interface MessagePageSnapshot {
   hasMore: boolean;
 }
 
-/**
- * Real-time listener for the newest page of messages (descending in Firestore,
- * returned in chronological oldest-to-newest order for UI rendering).
- */
 export function subscribeLatestMessages(
   chatId: string,
   pageSize: number,
@@ -181,18 +369,13 @@ export function subscribeLatestMessages(
     orderBy('createdAt', 'desc'),
     limit(pageSize),
   );
-
   return onSnapshot(
     q,
     (snap) => {
       const docs = snap.docs;
-      const oldestDoc = docs.length > 0 ? docs[docs.length - 1] : null;
-      const messages = docs
-        .map((d) => d.data() as ChatMessage)
-        .reverse();
       onPage({
-        messages,
-        oldestDoc,
+        messages: docs.map((d) => d.data() as ChatMessage).reverse(),
+        oldestDoc: docs.length > 0 ? docs[docs.length - 1] : null,
         hasMore: docs.length >= pageSize,
       });
     },
@@ -200,9 +383,6 @@ export function subscribeLatestMessages(
   );
 }
 
-/**
- * Cursor-based pagination loading older messages before `oldestDoc`.
- */
 export async function loadOlderMessages(
   chatId: string,
   oldestDoc: QueryDocumentSnapshot<DocumentData>,
@@ -214,40 +394,32 @@ export async function loadOlderMessages(
     startAfter(oldestDoc),
     limit(pageSize),
   );
-
   const snap = await getDocs(q);
   const docs = snap.docs;
-  const nextOldest = docs.length > 0 ? docs[docs.length - 1] : null;
-  const messages = docs.map((d) => d.data() as ChatMessage).reverse();
-
   return {
-    messages,
-    oldestDoc: nextOldest,
+    messages: docs.map((d) => d.data() as ChatMessage).reverse(),
+    oldestDoc: docs.length > 0 ? docs[docs.length - 1] : null,
     hasMore: docs.length >= pageSize,
   };
 }
 
+// ============================================================================
+// SEND TEXT & MEDIA MESSAGES, CURSORS, PREFERENCES & USER BLOCKING
+// ============================================================================
 export interface SendTextMessageParams {
   chatId: string;
   senderId: string;
-  recipientId: string;
+  recipientIds: string[];
   text: string;
   replyTo?: ReplyToSnapshot | null;
 }
 
-/**
- * Atomically writes a new text message with server timestamps and updates the parent
- * chat preview + increments the recipient's unread counter.
- */
 export async function sendTextMessage(params: SendTextMessageParams): Promise<string> {
   const validationError = validateMessageText(params.text);
-  if (validationError) {
-    throw new Error(validationError);
-  }
+  if (validationError) throw new Error(validationError);
 
   const trimmed = params.text.trim();
-  const messagesCol = collection(db, 'chats', params.chatId, 'messages');
-  const messageRef = doc(messagesCol);
+  const messageRef = doc(collection(db, 'chats', params.chatId, 'messages'));
   const chatRef = doc(db, 'chats', params.chatId);
   const now = serverTimestamp();
 
@@ -260,34 +432,133 @@ export async function sendTextMessage(params: SendTextMessageParams): Promise<st
       }
     : null;
 
+  const chatPatch: Record<string, unknown> = {
+    lastMessage: trimmed.slice(0, 140),
+    lastMessageType: 'text',
+    lastMessageSenderId: params.senderId,
+    lastMessageAt: now,
+    updatedAt: now,
+    [`deliveredCursors.${params.senderId}`]: now,
+    [`readCursors.${params.senderId}`]: now,
+  };
+  for (const recipientUid of params.recipientIds) {
+    if (recipientUid && recipientUid !== params.senderId) {
+      chatPatch[`unreadCounts.${recipientUid}`] = increment(1);
+    }
+  }
+
   const batch = writeBatch(db);
   batch.set(messageRef, {
     messageId: messageRef.id,
     senderId: params.senderId,
     text: trimmed,
     type: 'text',
+    media: null,
     createdAt: now,
     editedAt: null,
     replyTo: sanitizedReply,
     deleted: false,
   });
-
-  batch.update(chatRef, {
-    lastMessage: trimmed.slice(0, 140),
-    lastMessageType: 'text',
-    lastMessageSenderId: params.senderId,
-    lastMessageAt: now,
-    updatedAt: now,
-    [`unreadCounts.${params.recipientId}`]: increment(1),
-  });
-
+  batch.update(chatRef, chatPatch);
   await batch.commit();
   return messageRef.id;
 }
 
+function previewForMedia(kind: MediaMessageKind, fileName: string, caption: string): string {
+  const cleanCaption = caption.trim();
+  if (cleanCaption) return cleanCaption.slice(0, 140);
+  switch (kind) {
+    case 'image':
+      return 'Photo';
+    case 'video':
+      return 'Video';
+    case 'audio':
+      return 'Audio message';
+    case 'document':
+      return `Document: ${fileName}`.slice(0, 140);
+  }
+}
+
+export async function sendMediaMessage(params: {
+  chatId: string;
+  senderId: string;
+  recipientIds: string[];
+  file: File;
+  caption?: string;
+  replyTo?: ReplyToSnapshot | null;
+  onProgress?: (percent: number) => void;
+}): Promise<string> {
+  const caption = (params.caption ?? '').trim();
+  if (caption && BASE64_DATA_URI_REGEX.test(caption)) {
+    throw new Error('Base64 file data cannot be stored in Firestore.');
+  }
+
+  const messageRef = doc(collection(db, 'chats', params.chatId, 'messages'));
+  const { kind, media } = await uploadChatMediaWithProgress({
+    chatId: params.chatId,
+    messageId: messageRef.id,
+    file: params.file,
+    onProgress: params.onProgress,
+  });
+
+  const chatRef = doc(db, 'chats', params.chatId);
+  const now = serverTimestamp();
+
+  const sanitizedReply: ReplyToSnapshot | null = params.replyTo
+    ? {
+        messageId: params.replyTo.messageId,
+        senderId: params.replyTo.senderId,
+        senderName: params.replyTo.senderName.slice(0, 80),
+        text: params.replyTo.text.slice(0, 200),
+      }
+    : null;
+
+  const chatPatch: Record<string, unknown> = {
+    lastMessage: previewForMedia(kind, media.fileName, caption),
+    lastMessageType: kind,
+    lastMessageSenderId: params.senderId,
+    lastMessageAt: now,
+    updatedAt: now,
+    [`deliveredCursors.${params.senderId}`]: now,
+    [`readCursors.${params.senderId}`]: now,
+  };
+  for (const recipientUid of params.recipientIds) {
+    if (recipientUid && recipientUid !== params.senderId) {
+      chatPatch[`unreadCounts.${recipientUid}`] = increment(1);
+    }
+  }
+
+  const batch = writeBatch(db);
+  batch.set(messageRef, {
+    messageId: messageRef.id,
+    senderId: params.senderId,
+    text: caption,
+    type: kind,
+    media,
+    createdAt: now,
+    editedAt: null,
+    replyTo: sanitizedReply,
+    deleted: false,
+  });
+  batch.update(chatRef, chatPatch);
+  await batch.commit();
+  return messageRef.id;
+}
+
+/** O(1) per-user delivery cursor update on chats/{chatId} */
+export async function markChatDelivered(chatId: string, uid: string): Promise<void> {
+  await updateDoc(doc(db, 'chats', chatId), {
+    [`deliveredCursors.${uid}`]: serverTimestamp(),
+  });
+}
+
+/** O(1) per-user read cursor & unread counter clear on chats/{chatId} */
 export async function markChatAsRead(chatId: string, uid: string): Promise<void> {
+  const now = serverTimestamp();
   await updateDoc(doc(db, 'chats', chatId), {
     [`unreadCounts.${uid}`]: 0,
+    [`deliveredCursors.${uid}`]: now,
+    [`readCursors.${uid}`]: now,
   });
 }
 
@@ -298,9 +569,7 @@ export async function editTextMessage(params: {
   isLatestMessage: boolean;
 }): Promise<void> {
   const validationError = validateMessageText(params.newText);
-  if (validationError) {
-    throw new Error(validationError);
-  }
+  if (validationError) throw new Error(validationError);
 
   const trimmed = params.newText.trim();
   const now = serverTimestamp();
@@ -311,14 +580,12 @@ export async function editTextMessage(params: {
     editedAt: now,
     deleted: false,
   });
-
   if (params.isLatestMessage) {
     batch.update(doc(db, 'chats', params.chatId), {
       lastMessage: trimmed.slice(0, 140),
       updatedAt: now,
     });
   }
-
   await batch.commit();
 }
 
@@ -333,15 +600,76 @@ export async function deleteOwnMessage(params: {
   batch.update(doc(db, 'chats', params.chatId, 'messages', params.messageId), {
     deleted: true,
     text: '',
+    media: null,
     editedAt: now,
   });
-
   if (params.isLatestMessage) {
     batch.update(doc(db, 'chats', params.chatId), {
       lastMessage: 'Message deleted',
       updatedAt: now,
     });
   }
-
   await batch.commit();
+}
+
+// ============================================================================
+// PHASE 4 — PER-USER CHAT PREFERENCES (PIN, ARCHIVE, MUTE) & BLOCKING
+// ============================================================================
+export function subscribeUserChatPrefs(
+  uid: string,
+  callback: (prefsByChatId: Record<string, UserChatPrefs>) => void,
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'users', uid, 'chatPrefs'),
+    (snap) => {
+      const map: Record<string, UserChatPrefs> = {};
+      snap.docs.forEach((d) => {
+        map[d.id] = d.data() as UserChatPrefs;
+      });
+      callback(map);
+    },
+    () => callback({}),
+  );
+}
+
+export async function updateChatPrefs(
+  uid: string,
+  chatId: string,
+  current: Partial<UserChatPrefs> | undefined,
+  patch: Partial<Pick<UserChatPrefs, 'pinned' | 'archived' | 'muted'>>,
+): Promise<void> {
+  await setDoc(doc(db, 'users', uid, 'chatPrefs', chatId), {
+    chatId,
+    pinned: patch.pinned ?? current?.pinned ?? false,
+    archived: patch.archived ?? current?.archived ?? false,
+    muted: patch.muted ?? current?.muted ?? false,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export function subscribeBlockedUsers(
+  uid: string,
+  callback: (blockedUids: Set<string>) => void,
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'users', uid, 'blocked'),
+    (snap) => {
+      const next = new Set<string>();
+      snap.docs.forEach((d) => next.add(d.id));
+      callback(next);
+    },
+    () => callback(new Set()),
+  );
+}
+
+export async function blockUser(uid: string, blockedUid: string): Promise<void> {
+  if (uid === blockedUid) return;
+  await setDoc(doc(db, 'users', uid, 'blocked', blockedUid), {
+    blockedUid,
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function unblockUser(uid: string, blockedUid: string): Promise<void> {
+  await deleteDoc(doc(db, 'users', uid, 'blocked', blockedUid));
 }

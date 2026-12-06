@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { MessageSquare, MessageSquarePlus, Settings, User, Users } from 'lucide-react';
 import { Button } from '../design-system/components';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { ChatListPanel } from '../components/ChatListPanel';
 import { ConversationPanel } from '../components/ConversationPanel';
+import { CreateGroupModal } from '../components/CreateGroupModal';
 import { ContactsScreen } from '../screens/ContactsScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
@@ -31,11 +32,21 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const { user, profile } = useAuth();
   const currentUid = user?.uid ?? '';
   const currentUserName = profile?.displayName || user?.displayName || 'You';
-  const { chats, peersByUid, totalUnread, loading } = useUserChats(user?.uid);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+
+  const {
+    chats,
+    peersByUid,
+    presenceByUid,
+    chatPrefsById,
+    blockedUids,
+    totalUnread,
+    loading,
+  } = useUserChats(user?.uid);
 
   const selectedChat = route.chatId
     ? chats.find((c) => c.chatId === route.chatId) ?? null
-    : chats[0] ?? null;
+    : chats.find((c) => !chatPrefsById[c.chatId]?.archived) ?? chats[0] ?? null;
 
   const isMobileThreadOpen = route.section === 'messages' && Boolean(route.chatId);
 
@@ -57,10 +68,13 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
               currentUid={currentUid}
               chats={chats}
               peersByUid={peersByUid}
+              presenceByUid={presenceByUid}
+              chatPrefsById={chatPrefsById}
               selectedChatId={selectedChat?.chatId ?? null}
               loading={loading}
               onSelectChat={(chatId) => onNavigate('messages', chatId)}
               onNewChatClick={() => onNavigate('contacts', null)}
+              onNewGroupClick={() => setShowCreateGroup(true)}
             />
 
             {selectedChat ? (
@@ -68,10 +82,12 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
                 currentUid={currentUid}
                 currentUserName={currentUserName}
                 chat={selectedChat}
-                peer={
-                  peersByUid[selectedChat.members.find((m) => m !== currentUid) ?? ''] ?? null
-                }
+                peersByUid={peersByUid}
+                presenceByUid={presenceByUid}
+                chatPrefs={chatPrefsById[selectedChat.chatId]}
+                blockedUids={blockedUids}
                 onBackMobile={() => onNavigate('messages', null)}
+                onLeftGroup={() => onNavigate('messages', null)}
               />
             ) : (
               <div
@@ -85,7 +101,7 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
               >
                 <div
                   style={{
-                    maxWidth: 360,
+                    maxWidth: 380,
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
@@ -94,14 +110,19 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
                 >
                   <MessageSquarePlus size={36} style={{ color: 'var(--nx-brand)' }} />
                   <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>
-                    Start a private conversation
+                    Start a private chat or group
                   </h2>
                   <p style={{ margin: 0, fontSize: 13.5, color: 'var(--nx-text-secondary)' }}>
-                    Search users by username in Contacts to open a real-time 1:1 chat.
+                    Search users by username in Contacts or create a group conversation.
                   </p>
-                  <Button variant="primary" onClick={() => onNavigate('contacts', null)}>
-                    Search Users
-                  </Button>
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    <Button variant="primary" onClick={() => onNavigate('contacts', null)}>
+                      Search Users
+                    </Button>
+                    <Button variant="secondary" onClick={() => setShowCreateGroup(true)}>
+                      Create Group
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
@@ -117,7 +138,11 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
         )}
 
         {route.section === 'settings' && (
-          <SettingsScreen onNavigate={(section) => onNavigate(section, null)} />
+          <SettingsScreen
+            blockedUids={blockedUids}
+            peersByUid={peersByUid}
+            onNavigate={(section) => onNavigate(section, null)}
+          />
         )}
       </div>
 
@@ -143,6 +168,17 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
           );
         })}
       </nav>
+
+      {showCreateGroup && currentUid && (
+        <CreateGroupModal
+          currentUid={currentUid}
+          onClose={() => setShowCreateGroup(false)}
+          onCreated={(chatId) => {
+            setShowCreateGroup(false);
+            onNavigate('messages', chatId);
+          }}
+        />
+      )}
     </div>
   );
 };

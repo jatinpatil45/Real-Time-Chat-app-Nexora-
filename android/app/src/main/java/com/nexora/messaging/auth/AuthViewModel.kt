@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseUser
 import com.nexora.messaging.BuildConfig
+import com.nexora.messaging.chat.PresenceRepository
+import com.nexora.messaging.chat.PresenceSession
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,24 +21,35 @@ data class AuthUiState(
     val isEmulatorMode: Boolean = BuildConfig.DEBUG && BuildConfig.USE_FIREBASE_EMULATORS,
     val isSubmitting: Boolean = false,
     val isUploadingPhoto: Boolean = false,
+    val uploadPhotoProgress: Int? = null,
     val errorMessage: String? = null,
     val successMessage: String? = null
 )
 
 class AuthViewModel(
-    private val repository: AuthRepository = AuthRepository()
+    private val repository: AuthRepository = AuthRepository(),
+    private val presenceRepository: PresenceRepository = PresenceRepository()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
     private var profileJob: Job? = null
+    private var activePresenceUid: String? = null
+    private var presenceSession: PresenceSession? = null
 
     init {
         viewModelScope.launch {
             repository.observeAuthState().collect { user ->
                 profileJob?.cancel()
                 if (user == null) {
+                    val prevSession = presenceSession
+                    presenceSession = null
+                    activePresenceUid = null
+                    if (prevSession != null) {
+                        launch { runCatching { prevSession.stop() } }
+                    }
+
                     _uiState.update {
                         it.copy(
                             isInitializing = false,
@@ -44,10 +57,23 @@ class AuthViewModel(
                             profile = null,
                             emailVerified = false,
                             isSubmitting = false,
-                            isUploadingPhoto = false
+                            isUploadingPhoto = false,
+                            uploadPhotoProgress = null
                         )
                     }
                 } else {
+                    if (activePresenceUid != user.uid) {
+                        val prevSession = presenceSession
+                        if (prevSession != null) {
+                            runCatching { prevSession.stop() }
+                        }
+                        activePresenceUid = user.uid
+                        presenceSession = presenceRepository.startMultiDevicePresence(
+                            uid = user.uid,
+                            platform = "android"
+                        )
+                    }
+
                     _uiState.update {
                         it.copy(
                             firebaseUser = user,
@@ -204,13 +230,23 @@ class AuthViewModel(
         val uid = _uiState.value.firebaseUser?.uid ?: return
         viewModelScope.launch {
             _uiState.update {
-                it.copy(isUploadingPhoto = true, errorMessage = null, successMessage = null)
+                it.copy(
+                    isUploadingPhoto = true,
+                    uploadPhotoProgress = 0,
+                    errorMessage = null,
+                    successMessage = null
+                )
             }
-            runCatching { repository.uploadProfilePhoto(uid, bytes, mimeType) }
+            runCatching {
+                repository.uploadProfilePhoto(uid, bytes, mimeType) { pct ->
+                    _uiState.update { it.copy(uploadPhotoProgress = pct) }
+                }
+            }
                 .onSuccess {
                     _uiState.update {
                         it.copy(
                             isUploadingPhoto = false,
+                            uploadPhotoProgress = null,
                             successMessage = "Profile photo uploaded to Firebase Storage."
                         )
                     }
@@ -219,6 +255,7 @@ class AuthViewModel(
                     _uiState.update {
                         it.copy(
                             isUploadingPhoto = false,
+                            uploadPhotoProgress = null,
                             errorMessage = AuthValidation.mapError(err)
                         )
                     }
@@ -228,6 +265,13 @@ class AuthViewModel(
 
     fun logout() {
         viewModelScope.launch {
+            // Stop RTDB presence BEFORE FirebaseAuth signOut while auth token is still valid
+            val session = presenceSession
+            presenceSession = null
+            activePresenceUid = null
+            if (session != null) {
+                runCatching { session.stop() }
+            }
             runCatching { repository.logout() }
             _uiState.update {
                 it.copy(errorMessage = null, successMessage = null)

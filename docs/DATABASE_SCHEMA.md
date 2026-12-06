@@ -59,12 +59,25 @@ Stores per-device FCM tokens for React Web browsers and Native Android installat
 ```
 
 ### 2.3 `users/{userId}/blocked/{blockedUserId}` *(Private Subcollection)*
-Tracks users blocked by `userId`. **Only readable and writable by `userId`.**
+Tracks users blocked by `userId`. **Only readable and writable by `userId`.** Enforced by `firestore.rules` so neither side can create new messages in a blocked 1:1 private conversation.
 
 ```json
 {
   "blockedUid": "string (must equal document ID)",
   "createdAt": "Timestamp"
+}
+```
+
+### 2.3b `users/{userId}/chatPrefs/{chatId}` *(Private Subcollection)*
+Stores per-user conversation preferences synchronized across Web and Android without mutating shared chat documents. **Only readable and writable by `userId`.**
+
+```json
+{
+  "chatId": "string (must equal document ID)",
+  "pinned": "boolean",
+  "archived": "boolean",
+  "muted": "boolean",
+  "updatedAt": "Timestamp"
 }
 ```
 
@@ -79,13 +92,17 @@ Guarantees globally unique handles (`lowercase [a-z0-9_.]{3,30}`) using atomic F
 ```
 
 ### 2.5 `chats/{chatId}`
-Represents **1:1 private conversations** (and future group chats). Private chats use deterministic IDs (`dm_<sortedUidA>_<sortedUidB>`) created atomically inside a Firestore transaction to prevent duplicates.
+Represents **1:1 private conversations** (`dm_<sortedUidA>_<sortedUidB>`) and **group chats** (`grp_<autoId>`). Uses efficient O(1) per-user `deliveredCursors` and `readCursors` maps instead of updating every historical message document.
 
 ```json
 {
-  "chatId": "dm_uidA_uidB",
+  "chatId": "dm_uidA_uidB | grp_abc123",
   "type": "'private' | 'group'",
   "members": ["uidA", "uidB"],
+  "adminIds": ["uidA"],
+  "name": "string | null (required for groups)",
+  "description": "string (optional for groups, <= 500 chars)",
+  "photoUrl": "string | null (group avatar URL in Firebase Storage)",
   "lastMessage": "string (latest preview snippet)",
   "lastMessageType": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system' | null",
   "lastMessageSenderId": "string | null",
@@ -94,6 +111,14 @@ Represents **1:1 private conversations** (and future group chats). Private chats
     "uidA": 0,
     "uidB": 3
   },
+  "deliveredCursors": {
+    "uidA": "Timestamp",
+    "uidB": "Timestamp"
+  },
+  "readCursors": {
+    "uidA": "Timestamp",
+    "uidB": "Timestamp"
+  },
   "createdBy": "string (immutable)",
   "createdAt": "Timestamp (immutable)",
   "updatedAt": "Timestamp"
@@ -101,14 +126,21 @@ Represents **1:1 private conversations** (and future group chats). Private chats
 ```
 
 ### 2.6 `chats/{chatId}/messages/{messageId}`
-Stores ordered chat messages inside a conversation. Paginated via `orderBy('createdAt', 'desc').limit(25)` + `startAfter(cursor)`. Files are never stored as Base64 in Firestore (blocked by `firestore.rules`).
+Stores ordered chat messages inside a conversation. Paginated via `orderBy('createdAt', 'desc').limit(25)` + `startAfter(cursor)`. Files are uploaded to Firebase Storage and **never** stored as Base64 in Firestore (blocked by `firestore.rules`); Firestore stores only `media` metadata and download URLs.
 
 ```json
 {
   "messageId": "string (matches document ID)",
   "senderId": "string (must equal auth.uid on create, immutable)",
-  "text": "string (1..4000 chars, empty string when soft-deleted)",
+  "text": "string (0..4000 chars; required non-empty for text messages, optional caption for media)",
   "type": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system'",
+  "media": {
+    "url": "string (Firebase Storage download URL)",
+    "storagePath": "string (chats/{chatId}/{folder}/{messageId}/{fileName})",
+    "fileName": "string",
+    "mimeType": "string",
+    "sizeBytes": "number"
+  },
   "createdAt": "Timestamp (serverTimestamp, immutable)",
   "editedAt": "Timestamp | null",
   "replyTo": {
@@ -128,19 +160,20 @@ Stores ordered chat messages inside a conversation. Paginated via `orderBy('crea
 
 ---
 
-## 3. Firebase Realtime Database Schema (Presence & Typing)
+## 3. Firebase Realtime Database Schema (Multi-Device Presence & Typing)
 
-Realtime Database handles volatile, high-frequency signals with server-side `onDisconnect()` cleanup.
+Realtime Database handles volatile, high-frequency signals with server-side `onDisconnect()` cleanup. A user is considered **online** if and only if `/presence/{userId}/connections` contains at least one active device connection.
 
 ```json
 {
-  "status": {
+  "presence": {
     "{userId}": {
-      "state": "online | offline",
-      "lastChanged": 1733290000000,
-      "platform": "web | android",
+      "lastSeen": 1733290000000,
       "connections": {
-        "{connectionId}": true
+        "{connectionId}": {
+          "platform": "web | android",
+          "connectedAt": 1733290000000
+        }
       }
     }
   },
@@ -153,6 +186,7 @@ Realtime Database handles volatile, high-frequency signals with server-side `onD
     "{chatId}": {
       "{userId}": {
         "isTyping": true,
+        "displayName": "Alice",
         "updatedAt": 1733290005000
       }
     }
@@ -160,10 +194,10 @@ Realtime Database handles volatile, high-frequency signals with server-side `onD
 }
 ```
 
-### Presence Lifecycle (`web/src/firebase/presence.ts`)
+### Multi-Device Presence Lifecycle (`web/src/firebase/presence.ts` & `PresenceRepository.kt`)
 1. Client listens to `.info/connected`.
-2. On connect, client registers a unique `connections/{connectionId}: true` entry with `onDisconnect().remove()`, and updates `state: "online"`, `lastChanged: ServerValue.TIMESTAMP`.
-3. Client sets an `onDisconnect().update({ state: "offline", lastChanged: ServerValue.TIMESTAMP })` fallback when the last connection drops.
+2. On connect, client pushes a unique connection entry at `/presence/{uid}/connections/{connId}` (`{ platform, connectedAt }`), attaches `onDisconnect(connRef).remove()`, and registers `onDisconnect(lastSeenRef).set(ServerValue.TIMESTAMP)`.
+3. Disconnecting one device (e.g., Web) removes only that device's `connId`; if Android is still connected, `/presence/{uid}/connections` still has 1 entry so the user remains online. Once the final connection drops, the user transitions offline with the accurate server `lastSeen`.
 4. For typing indicators, client writes `/typing/{chatId}/{uid}` with `onDisconnect().remove()` so typing indicators disappear automatically even if a browser tab crashes or mobile network drops.
 
 ---

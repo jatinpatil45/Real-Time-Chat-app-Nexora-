@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
-import { Bell, Database, Eye, LogOut, Monitor, Moon, Shield, Sun } from 'lucide-react';
+import { Bell, Database, Eye, LogOut, Monitor, Moon, Shield, Sun, UserCheck } from 'lucide-react';
 import { Badge, Button, Switch } from '../design-system/components';
 import { useTheme, type ThemePreference } from '../design-system/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
+import { unblockUser } from '../firebase/chatService';
+import type { UserProfile } from '../firebase/types';
 import type { AppSection } from '../navigation/useAppRoute';
 
 interface SettingsScreenProps {
+  blockedUids?: Set<string>;
+  peersByUid?: Record<string, UserProfile>;
   onNavigate: (section: AppSection) => void;
 }
 
@@ -20,7 +24,11 @@ const THEME_OPTIONS: Array<{
   { id: 'system', label: 'System', desc: 'Follow OS preference', Icon: Monitor },
 ];
 
-export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) => {
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({
+  blockedUids = new Set(),
+  peersByUid = {},
+  onNavigate,
+}) => {
   const { preference, resolvedTheme, setPreference } = useTheme();
   const { user, profile, emailVerified, isEmulatorMode, logout } = useAuth();
   const [readReceipts, setReadReceipts] = useState(true);
@@ -169,6 +177,58 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate }) =>
               <Switch checked={checked} onChange={onChange} ariaLabel={title} />
             </div>
           ))}
+        </section>
+
+        {/* Blocked Users Management (Phase 4) */}
+        <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Blocked Users</h2>
+            <Badge variant="subtle">{blockedUids.size}</Badge>
+          </div>
+          {blockedUids.size === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--nx-text-secondary)' }}>
+              You haven&apos;t blocked any users.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {Array.from(blockedUids).map((blockedId) => {
+                const blockedPeer = peersByUid[blockedId];
+                return (
+                  <div
+                    key={blockedId}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--nx-radius-md)',
+                      backgroundColor: 'var(--nx-bg-elevated)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                        {blockedPeer?.displayName || blockedId}
+                      </div>
+                      {blockedPeer?.username && (
+                        <div style={{ fontSize: 12, color: 'var(--nx-text-secondary)' }}>
+                          @{blockedPeer.username}
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<UserCheck size={14} />}
+                      onClick={() => user && void unblockUser(user.uid, blockedId)}
+                    >
+                      Unblock
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Authenticated Session & Backend Info */}

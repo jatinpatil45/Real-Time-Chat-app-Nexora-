@@ -1,5 +1,11 @@
 package com.nexora.messaging.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,17 +35,34 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Done
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,38 +74,101 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.SubcomposeAsyncImage
 import com.nexora.messaging.chat.ChatMessage
+import com.nexora.messaging.chat.ChatSummary
 import com.nexora.messaging.chat.ChatTimeFormatter
 import com.nexora.messaging.chat.ConversationViewModel
+import com.nexora.messaging.chat.MediaAttachmentData
 import com.nexora.messaging.chat.ReplyToData
+import com.nexora.messaging.chat.UserChatPrefs
+import com.nexora.messaging.firebase.FirebaseEmulatorConfig
 import com.nexora.messaging.ui.components.NexoraAvatar
+import com.nexora.messaging.ui.components.NexoraDangerButton
+import com.nexora.messaging.ui.components.NexoraSecondaryButton
 import com.nexora.messaging.ui.components.NexoraStatusBanner
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
+
+private enum class ReceiptState { SENDING, SENT, DELIVERED, READ }
+
+private fun computeReceiptState(
+    message: ChatMessage,
+    chat: ChatSummary?,
+    currentUid: String
+): ReceiptState {
+    val msgMs = message.createdAtMillis ?: return ReceiptState.SENDING
+    val others = chat?.members?.filter { it != currentUid }.orEmpty()
+    if (others.isEmpty()) return ReceiptState.SENT
+
+    val allRead = others.all { uid -> (chat?.readCursors?.get(uid) ?: 0L) >= msgMs }
+    if (allRead) return ReceiptState.READ
+
+    val anyDelivered = others.any { uid -> (chat?.deliveredCursors?.get(uid) ?: 0L) >= msgMs }
+    if (anyDelivered) return ReceiptState.DELIVERED
+
+    return ReceiptState.SENT
+}
+
+private fun resolveFileNameFromUri(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && c.moveToFirst()) {
+            val name = c.getString(idx)
+            if (!name.isNullOrBlank()) return name
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "attachment_${System.currentTimeMillis()}"
+}
+
+private fun openAttachmentUrl(context: Context, rawUrl: String) {
+    val resolved = FirebaseEmulatorConfig.resolveStorageUrl(rawUrl) ?: return
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
 
 @Composable
 fun ConversationScreen(
     chatId: String,
     currentUid: String,
     currentUserName: String,
+    chatPrefs: UserChatPrefs?,
+    blockedUids: Set<String>,
+    onUpdatePref: (pinned: Boolean?, archived: Boolean?, muted: Boolean?) -> Unit,
+    onOpenGroupInfo: (String) -> Unit,
     onBack: () -> Unit,
     conversationViewModel: ConversationViewModel = viewModel(key = "conv_$chatId")
 ) {
     val colors = NexoraThemeDefaults.colors
+    val context = LocalContext.current
     val state by conversationViewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
 
     var draft by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<ReplyToData?>(null) }
     var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var showContactDialog by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(chatId, currentUid) {
         conversationViewModel.bind(chatId, currentUid)
+    }
+
+    DisposableEffect(chatId, currentUid) {
+        onDispose {
+            conversationViewModel.clearTyping(currentUid, currentUserName)
+        }
     }
 
     val lastMsgId = state.messages.lastOrNull()?.messageId
@@ -92,10 +178,140 @@ fun ConversationScreen(
         }
     }
 
-    val peerName = state.chat?.name
-        ?: state.peer?.displayName?.ifBlank { null }
-        ?: "NEXORA User"
-    val peerHandle = state.peer?.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: ""
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val resolver = context.contentResolver
+            val fileName = resolveFileNameFromUri(context, uri)
+            val mimeType = resolver.getType(uri)
+            val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                localError = null
+                conversationViewModel.sendMedia(
+                    currentUid = currentUid,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    caption = draft,
+                    replyTo = replyingTo,
+                    onSent = {
+                        draft = ""
+                        replyingTo = null
+                    }
+                )
+            } else {
+                localError = "Unable to read the selected file."
+            }
+        }
+    }
+
+    val chat = state.chat
+    val isGroup = chat?.type == "group"
+    val peerUid = if (!isGroup) chat?.members?.firstOrNull { it != currentUid } else null
+    val peerPresence = peerUid?.let { state.presenceByUid[it] }
+    val isPeerBlocked = peerUid != null && blockedUids.contains(peerUid)
+
+    val title = if (isGroup) {
+        chat?.name?.ifBlank { null } ?: "Group Chat"
+    } else {
+        chat?.name ?: state.peer?.displayName?.ifBlank { null } ?: "NEXORA User"
+    }
+    val headerPhotoUrl = if (isGroup) chat?.photoUrl else state.peer?.photoUrl
+    val onlineCount = if (isGroup) {
+        chat?.members?.count { it == currentUid || state.presenceByUid[it]?.isOnline == true } ?: 1
+    } else {
+        0
+    }
+
+    val subtitleText: String
+    val subtitleColor: Color
+    when {
+        state.typingNames.isNotEmpty() -> {
+            subtitleText = if (state.typingNames.size == 1) {
+                "${state.typingNames.first()} is typing..."
+            } else {
+                "${state.typingNames.joinToString(", ")} are typing..."
+            }
+            subtitleColor = colors.brandPrimary
+        }
+        isGroup -> {
+            subtitleText = "${chat?.members?.size ?: 0} members · $onlineCount online"
+            subtitleColor = colors.textSecondary
+        }
+        peerPresence?.isOnline == true -> {
+            subtitleText = "Online"
+            subtitleColor = colors.online
+        }
+        else -> {
+            subtitleText = ChatTimeFormatter.formatLastSeen(
+                peerPresence?.lastSeenMillis ?: state.peer?.lastSeenMillis
+            )
+            subtitleColor = colors.textSecondary
+        }
+    }
+
+    val isPinned = chatPrefs?.pinned == true
+    val isMuted = chatPrefs?.muted == true
+    val isArchived = chatPrefs?.archived == true
+
+    if (showContactDialog && !isGroup && peerUid != null) {
+        AlertDialog(
+            onDismissRequest = { showContactDialog = false },
+            containerColor = colors.bgPanel,
+            title = {
+                Text(text = title, color = colors.textPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!state.peer?.username.isNullOrBlank()) {
+                        Text(
+                            text = "@${state.peer!!.username}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.brandPrimary
+                        )
+                    }
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = subtitleColor
+                    )
+                    if (!state.peer?.bio.isNullOrBlank()) {
+                        Text(
+                            text = state.peer!!.bio,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    if (isPeerBlocked) {
+                        NexoraSecondaryButton(
+                            text = "Unblock User",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                conversationViewModel.unblockUser(currentUid, peerUid)
+                                showContactDialog = false
+                            }
+                        )
+                    } else {
+                        NexoraDangerButton(
+                            text = "Block User",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                conversationViewModel.blockUser(currentUid, peerUid)
+                                showContactDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showContactDialog = false }) {
+                    Text(text = "Close", color = colors.brandPrimary)
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -103,14 +319,14 @@ fun ConversationScreen(
             .background(colors.bgCanvas)
             .imePadding()
     ) {
-        // Header
+        // Header with Live Presence, Typing, Pin/Mute/Archive & Info Controls
         Surface(color = colors.bgSidebar) {
             Column(modifier = Modifier.statusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(64.dp)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onBack) {
@@ -120,29 +336,87 @@ fun ConversationScreen(
                             tint = colors.textPrimary
                         )
                     }
-                    NexoraAvatar(
-                        name = peerName,
-                        photoUrl = state.peer?.photoUrl,
-                        size = 40.dp,
-                        online = false,
-                        ringColor = colors.bgSidebar
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = peerName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (isGroup) onOpenGroupInfo(chatId) else showContactDialog = true
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        NexoraAvatar(
+                            name = title,
+                            photoUrl = headerPhotoUrl,
+                            size = 38.dp,
+                            online = !isGroup && peerPresence?.isOnline == true,
+                            ringColor = colors.bgSidebar
                         )
-                        if (peerHandle.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = peerHandle,
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
+                                color = subtitleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { onUpdatePref(!isPinned, null, null) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PushPin,
+                            contentDescription = if (isPinned) "Unpin chat" else "Pin chat",
+                            tint = if (isPinned) colors.brandPrimary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onUpdatePref(null, null, !isMuted) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Outlined.NotificationsOff else Icons.Outlined.NotificationsActive,
+                            contentDescription = if (isMuted) "Unmute chat" else "Mute chat",
+                            tint = if (isMuted) colors.brandPrimary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onUpdatePref(null, !isArchived, null) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Archive,
+                            contentDescription = if (isArchived) "Unarchive chat" else "Archive chat",
+                            tint = if (isArchived) colors.brandPrimary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (isGroup) onOpenGroupInfo(chatId) else showContactDialog = true
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = if (isGroup) "Group Info" else "Contact Info",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
                 HorizontalDivider(color = colors.border)
@@ -201,7 +475,7 @@ fun ConversationScreen(
                             }
                             else -> {
                                 Text(
-                                    text = "Say hello to $peerName!",
+                                    text = "Say hello to $title!",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textSecondary,
                                     modifier = Modifier.padding(vertical = 28.dp)
@@ -213,24 +487,37 @@ fun ConversationScreen(
 
                 items(state.messages, key = { it.messageId }) { msg ->
                     val isMe = msg.senderId == currentUid
-                    val senderName = if (isMe) "You" else peerName
+                    val senderProfile = state.membersByUid[msg.senderId]
+                    val senderName = when {
+                        isMe -> "You"
+                        senderProfile?.displayName?.isNotBlank() == true -> senderProfile.displayName
+                        !isGroup -> title
+                        else -> msg.senderId.take(8)
+                    }
+                    val receipt = if (isMe && !msg.deleted) {
+                        computeReceiptState(msg, chat, currentUid)
+                    } else null
+
                     MessageBubbleRow(
                         message = msg,
                         isMe = isMe,
                         senderName = senderName,
+                        receiptState = receipt,
+                        onOpenMedia = { url -> openAttachmentUrl(context, url) },
                         onReply = {
                             if (!msg.deleted) {
                                 editingMsg = null
+                                val snippet = msg.text.ifBlank { msg.media?.fileName ?: "[Media]" }
                                 replyingTo = ReplyToData(
                                     messageId = msg.messageId,
                                     senderId = msg.senderId,
-                                    senderName = if (isMe) currentUserName else peerName,
-                                    text = msg.text.take(140)
+                                    senderName = if (isMe) currentUserName else senderName,
+                                    text = snippet.take(140)
                                 )
                             }
                         },
                         onEdit = {
-                            if (!msg.deleted && isMe) {
+                            if (!msg.deleted && isMe && msg.type == "text") {
                                 replyingTo = null
                                 editingMsg = msg
                                 draft = msg.text
@@ -247,10 +534,27 @@ fun ConversationScreen(
                         }
                     )
                 }
+
+                if (state.typingNames.isNotEmpty()) {
+                    item(key = "typing_pill") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.bubbleIncoming,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                                color = colors.brandPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Composer Area
+        // Composer / Upload Progress / Blocked Banner Area
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -259,153 +563,243 @@ fun ConversationScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.errorMessage != null) {
-                NexoraStatusBanner(message = state.errorMessage!!, isError = true)
+            val errBanner = localError ?: state.errorMessage
+            if (errBanner != null) {
+                NexoraStatusBanner(message = errBanner, isError = true)
+            }
+            if (state.actionMessage != null) {
+                NexoraStatusBanner(message = state.actionMessage!!, isError = false)
             }
 
-            if (replyingTo != null) {
+            if (state.uploadProgress != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     color = colors.bgPanel,
                     border = BorderStroke(1.dp, colors.border)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Replying to ${replyingTo!!.senderName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.brandPrimary
-                            )
-                            Text(
-                                text = replyingTo!!.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = { replyingTo = null },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Cancel reply",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (editingMsg != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.brandContainer,
-                    border = BorderStroke(1.dp, colors.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Editing message",
+                            text = "Uploading attachment to Firebase Storage... ${state.uploadProgress}%",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.brandPrimary
                         )
-                        IconButton(
-                            onClick = {
-                                editingMsg = null
-                                draft = ""
-                            },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Cancel edit",
-                                tint = colors.brandPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        LinearProgressIndicator(
+                            progress = { (state.uploadProgress ?: 0) / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.brandPrimary
+                        )
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.bgPanel)
-                    .border(1.dp, colors.border, RoundedCornerShape(999.dp))
-                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = if (editingMsg != null) "Edit your message..." else "Type a message...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textMuted
-                        )
-                    }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
-                        cursorBrush = SolidColor(colors.brandPrimary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                val canSubmit = !state.isSending && draft.trim().isNotEmpty()
+            if (isPeerBlocked && peerUid != null) {
                 Surface(
-                    onClick = {
-                        if (!canSubmit) return@Surface
-                        if (editingMsg != null) {
-                            conversationViewModel.editMessage(
-                                messageId = editingMsg!!.messageId,
-                                newText = draft,
-                                onDone = {
-                                    editingMsg = null
-                                    draft = ""
-                                }
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.danger.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Block,
+                                contentDescription = null,
+                                tint = colors.danger,
+                                modifier = Modifier.size(18.dp)
                             )
-                        } else {
-                            conversationViewModel.sendMessage(
-                                currentUid = currentUid,
-                                text = draft,
-                                replyTo = replyingTo,
-                                onSent = {
-                                    draft = ""
-                                    replyingTo = null
-                                }
+                            Text(
+                                text = "You blocked this user. Unblock to send messages.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.danger
                             )
                         }
-                    },
-                    enabled = canSubmit,
-                    shape = CircleShape,
-                    color = if (canSubmit) colors.brandPrimary else colors.brandPrimary.copy(alpha = 0.45f),
-                    modifier = Modifier.size(38.dp)
+                        TextButton(onClick = { conversationViewModel.unblockUser(currentUid, peerUid) }) {
+                            Text(text = "Unblock", color = colors.brandPrimary)
+                        }
+                    }
+                }
+            } else {
+                if (replyingTo != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgPanel,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Replying to ${replyingTo!!.senderName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.brandPrimary
+                                )
+                                Text(
+                                    text = replyingTo!!.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { replyingTo = null },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Cancel reply",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (editingMsg != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.brandContainer,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Editing message",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.brandPrimary
+                            )
+                            IconButton(
+                                onClick = {
+                                    editingMsg = null
+                                    draft = ""
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Cancel edit",
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.bgPanel)
+                        .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                        .padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (editingMsg != null) Icons.Outlined.Check else Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = if (editingMsg != null) "Save edit" else "Send message",
-                            tint = colors.onBrand,
-                            modifier = Modifier.size(18.dp)
+                    if (editingMsg == null) {
+                        IconButton(
+                            onClick = { attachmentPicker.launch(arrayOf("*/*")) },
+                            enabled = !state.isSending,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AttachFile,
+                                contentDescription = "Attach file",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = if (editingMsg != null) "Edit your message..." else "Type a message...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { next ->
+                                draft = next
+                                if (editingMsg == null) {
+                                    conversationViewModel.onDraftChanged(currentUid, currentUserName, next)
+                                }
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            modifier = Modifier.fillMaxWidth()
                         )
+                    }
+
+                    val canSubmit = !state.isSending && draft.trim().isNotEmpty()
+                    Surface(
+                        onClick = {
+                            if (!canSubmit) return@Surface
+                            localError = null
+                            if (editingMsg != null) {
+                                conversationViewModel.editMessage(
+                                    messageId = editingMsg!!.messageId,
+                                    newText = draft,
+                                    onDone = {
+                                        editingMsg = null
+                                        draft = ""
+                                    }
+                                )
+                            } else {
+                                conversationViewModel.sendMessage(
+                                    currentUid = currentUid,
+                                    text = draft,
+                                    replyTo = replyingTo,
+                                    onSent = {
+                                        draft = ""
+                                        replyingTo = null
+                                    }
+                                )
+                            }
+                        },
+                        enabled = canSubmit,
+                        shape = CircleShape,
+                        color = if (canSubmit) colors.brandPrimary else colors.brandPrimary.copy(alpha = 0.45f),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (editingMsg != null) Icons.Outlined.Check else Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = if (editingMsg != null) "Save edit" else "Send message",
+                                tint = colors.onBrand,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -418,6 +812,8 @@ private fun MessageBubbleRow(
     message: ChatMessage,
     isMe: Boolean,
     senderName: String,
+    receiptState: ReceiptState?,
+    onOpenMedia: (String) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -453,7 +849,7 @@ private fun MessageBubbleRow(
             modifier = Modifier.widthIn(max = 296.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (message.replyTo != null && !message.deleted) {
@@ -487,18 +883,28 @@ private fun MessageBubbleRow(
                         color = colors.textMuted
                     )
                 } else {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isMe) colors.bubbleOutgoingText else colors.bubbleIncomingText
-                    )
+                    if (message.media != null) {
+                        MediaAttachmentBlock(
+                            kind = message.type,
+                            media = message.media,
+                            isMe = isMe,
+                            onOpen = { onOpenMedia(message.media.url) }
+                        )
+                    }
+                    if (message.text.isNotBlank()) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isMe) colors.bubbleOutgoingText else colors.bubbleIncomingText
+                        )
+                    }
                 }
             }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(horizontal = 4.dp)
         ) {
             val timeStr = ChatTimeFormatter.formatMessageTime(message.createdAtMillis)
@@ -509,6 +915,21 @@ private fun MessageBubbleRow(
                 color = colors.textMuted
             )
 
+            if (receiptState != null) {
+                val (icon, tint, label) = when (receiptState) {
+                    ReceiptState.SENDING -> Triple(Icons.Outlined.Schedule, colors.textMuted, "Sending")
+                    ReceiptState.SENT -> Triple(Icons.Outlined.Done, colors.textMuted, "Sent")
+                    ReceiptState.DELIVERED -> Triple(Icons.Outlined.DoneAll, colors.textMuted, "Delivered")
+                    ReceiptState.READ -> Triple(Icons.Outlined.DoneAll, colors.brandPrimary, "Read")
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
             if (!message.deleted) {
                 Text(
                     text = "Reply",
@@ -516,13 +937,15 @@ private fun MessageBubbleRow(
                     color = colors.textSecondary,
                     modifier = Modifier.clickable(onClick = onReply)
                 )
-                if (isMe) {
+                if (isMe && message.type == "text") {
                     Text(
                         text = "Edit",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
                         modifier = Modifier.clickable(onClick = onEdit)
                     )
+                }
+                if (isMe) {
                     Text(
                         text = "Delete",
                         style = MaterialTheme.typography.labelSmall,
@@ -530,6 +953,114 @@ private fun MessageBubbleRow(
                         modifier = Modifier.clickable(onClick = onDelete)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaAttachmentBlock(
+    kind: String,
+    media: MediaAttachmentData,
+    isMe: Boolean,
+    onOpen: () -> Unit
+) {
+    val colors = NexoraThemeDefaults.colors
+    val resolvedUrl = FirebaseEmulatorConfig.resolveStorageUrl(media.url) ?: media.url
+
+    if (kind == "image") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SubcomposeAsyncImage(
+                model = resolvedUrl,
+                contentDescription = media.fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpen),
+                loading = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.bgElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.brandPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpen),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${media.fileName} · ${ChatTimeFormatter.formatFileSize(media.sizeBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMe) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = "Download image",
+                    tint = if (isMe) Color.White else colors.brandPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    } else {
+        val icon = when (kind) {
+            "video" -> Icons.Outlined.VideoFile
+            "audio" -> Icons.Outlined.AudioFile
+            else -> Icons.Outlined.Description
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isMe) Color.Black.copy(alpha = 0.16f) else colors.bgElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpen)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = kind,
+                    tint = if (isMe) Color.White else colors.brandPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = media.fileName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isMe) Color.White else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${kind.replaceFirstChar { it.uppercase() }} · ${ChatTimeFormatter.formatFileSize(media.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isMe) Color.White.copy(alpha = 0.8f) else colors.textSecondary
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = "Download attachment",
+                    tint = if (isMe) Color.White else colors.brandPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

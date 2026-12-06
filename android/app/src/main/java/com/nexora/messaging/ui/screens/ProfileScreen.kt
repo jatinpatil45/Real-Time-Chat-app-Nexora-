@@ -208,8 +208,20 @@ fun ProfileScreen(
                     )
                 }
 
+                if (uiState.isUploadingPhoto && uiState.uploadPhotoProgress != null) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (uiState.uploadPhotoProgress ?: 0) / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.brandPrimary
+                    )
+                }
+
                 NexoraSecondaryButton(
-                    text = if (uiState.isUploadingPhoto) "Uploading Photo..." else "Upload Profile Photo",
+                    text = if (uiState.isUploadingPhoto) {
+                        "Uploading Photo... ${uiState.uploadPhotoProgress ?: 0}%"
+                    } else {
+                        "Upload Profile Photo"
+                    },
                     enabled = !uiState.isUploadingPhoto,
                     onClick = { photoPicker.launch("image/*") }
                 )

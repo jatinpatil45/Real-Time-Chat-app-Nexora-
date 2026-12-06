@@ -320,7 +320,8 @@ class AuthRepository(
     suspend fun uploadProfilePhoto(
         uid: String,
         imageBytes: ByteArray,
-        mimeType: String
+        mimeType: String,
+        onProgress: (Int) -> Unit = {}
     ): String {
         if (mimeType !in AuthValidation.allowedAvatarMimeTypes) {
             throw IllegalArgumentException("Please choose a JPEG, PNG, or WebP image.")
@@ -338,8 +339,20 @@ class AuthRepository(
         val ref = storage.reference.child(path)
         val metadata = StorageMetadata.Builder().setContentType(mimeType).build()
 
-        ref.putBytes(imageBytes, metadata).await()
-        val downloadUrl = ref.downloadUrl.await().toString()
+        onProgress(0)
+        val uploadTask = ref.putBytes(imageBytes, metadata)
+        uploadTask.addOnProgressListener { snap ->
+            if (snap.totalByteCount > 0L) {
+                val pct = ((snap.bytesTransferred * 100L) / snap.totalByteCount)
+                    .toInt()
+                    .coerceIn(0, 100)
+                onProgress(pct)
+            }
+        }
+        uploadTask.await()
+        onProgress(100)
+        val rawUrl = ref.downloadUrl.await().toString()
+        val downloadUrl = com.nexora.messaging.firebase.FirebaseEmulatorConfig.canonicalizeUploadedUrl(rawUrl)
 
         firestore.collection("users").document(uid).update(
             mapOf(

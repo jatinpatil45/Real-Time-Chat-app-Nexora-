@@ -17,7 +17,7 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import { auth, db, storage } from './config';
 
 export const USERNAME_REGEX = /^[A-Za-z0-9_.]{3,30}$/;
@@ -338,7 +338,11 @@ export async function updateUserProfile(params: UpdateProfileParams): Promise<vo
  * Uploads a validated profile image to Firebase Storage under avatars/{uid}/...
  * and saves the public download URL to Firestore users/{uid}.photoUrl and Firebase Auth.
  */
-export async function uploadProfilePhoto(uid: string, file: File): Promise<string> {
+export async function uploadProfilePhoto(
+  uid: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<string> {
   const fileError = validateAvatarFile(file);
   if (fileError) {
     throw new Error(fileError);
@@ -349,8 +353,26 @@ export async function uploadProfilePhoto(uid: string, file: File): Promise<strin
   const avatarPath = `avatars/${uid}/avatar_${Date.now()}.${ext}`;
   const targetRef = storageRef(storage, avatarPath);
 
-  await uploadBytes(targetRef, file, { contentType: file.type });
-  const downloadUrl = await getDownloadURL(targetRef);
+  const downloadUrl = await new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(targetRef, file, { contentType: file.type });
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (snap.totalBytes > 0) {
+          onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+        }
+      },
+      (err) => reject(err),
+      async () => {
+        try {
+          onProgress?.(100);
+          resolve(await getDownloadURL(task.snapshot.ref));
+        } catch (e) {
+          reject(e);
+        }
+      },
+    );
+  });
 
   await updateDoc(doc(db, 'users', uid), {
     photoUrl: downloadUrl,

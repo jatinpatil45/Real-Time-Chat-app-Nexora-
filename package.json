@@ -12,6 +12,7 @@
     "test:rules": "firebase emulators:exec --only firestore,database,storage \"node --test tests/security-rules.test.mjs\"",
     "test:auth": "firebase emulators:exec --only auth,firestore,storage \"node --test tests/auth-flows.test.mjs\"",
     "test:messaging": "firebase emulators:exec --only auth,firestore \"node --test tests/messaging-flows.test.mjs\"",
+    "test:phase45": "firebase emulators:exec --only auth,firestore,database,storage \"node --test tests/sync-groups-media.test.mjs\"",
     "functions:build": "npm --prefix functions run build",
     "deploy:free": "firebase deploy --only firestore:rules,firestore:indexes,database"
   },

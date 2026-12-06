@@ -1,8 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { logoutUser, reloadCurrentUser } from '../firebase/authService';
+import { startMultiDevicePresence } from '../firebase/presence';
 import type { UserProfile } from '../firebase/types';
 
 interface AuthContextValue {
@@ -26,6 +27,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authResolved, setAuthResolved] = useState(false);
   const [profileResolved, setProfileResolved] = useState(true);
   const [emailVerified, setEmailVerified] = useState(false);
+  const stopPresenceRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
@@ -43,6 +45,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => unsubscribeAuth();
   }, []);
+
+  // Multi-device RTDB presence tracking (active while authenticated; cleans up on disconnect/logout)
+  useEffect(() => {
+    if (!user) return undefined;
+    const stopPresence = startMultiDevicePresence(user.uid, 'web');
+    stopPresenceRef.current = stopPresence;
+
+    return () => {
+      stopPresenceRef.current = null;
+      void stopPresence();
+    };
+  }, [user]);
 
   // Real-time Firestore listener so edits from Android appear immediately on Web
   useEffect(() => {
@@ -75,6 +89,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(async () => {
+    if (stopPresenceRef.current) {
+      await stopPresenceRef.current();
+      stopPresenceRef.current = null;
+    }
     await logoutUser();
   }, []);
 

@@ -1,42 +1,76 @@
 import React, { useMemo, useState } from 'react';
-import { MessageSquarePlus, Plus, Search, Sun, Moon } from 'lucide-react';
+import {
+  BellOff,
+  MessageSquarePlus,
+  Moon,
+  Pin,
+  Plus,
+  Search,
+  Sun,
+  Users,
+} from 'lucide-react';
 import { Avatar, Badge, Button, Input } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
 import { formatChatListTime } from '../firebase/formatTime';
-import type { ChatDocument, UserProfile } from '../firebase/types';
+import type {
+  ChatDocument,
+  ComputedPresence,
+  UserChatPrefs,
+  UserProfile,
+} from '../firebase/types';
 
-type FilterTab = 'all' | 'unread';
+type FilterTab = 'all' | 'unread' | 'groups' | 'archived';
 
 interface ChatListPanelProps {
   currentUid: string;
   chats: ChatDocument[];
   peersByUid: Record<string, UserProfile>;
+  presenceByUid: Record<string, ComputedPresence>;
+  chatPrefsById: Record<string, UserChatPrefs>;
   selectedChatId: string | null;
   loading: boolean;
   onSelectChat: (chatId: string) => void;
   onNewChatClick: () => void;
+  onNewGroupClick: () => void;
 }
 
 export const ChatListPanel: React.FC<ChatListPanelProps> = ({
   currentUid,
   chats,
   peersByUid,
+  presenceByUid,
+  chatPrefsById,
   selectedChatId,
   loading,
   onSelectChat,
   onNewChatClick,
+  onNewGroupClick,
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterTab>('all');
   const { resolvedTheme, toggleTheme } = useTheme();
 
+  const archivedCount = useMemo(
+    () => chats.filter((c) => Boolean(chatPrefsById[c.chatId]?.archived)).length,
+    [chats, chatPrefsById],
+  );
+
   const filteredChats = useMemo(() => {
     const q = query.trim().toLowerCase();
     return chats.filter((chat) => {
+      const prefs = chatPrefsById[chat.chatId];
+      const isArchived = Boolean(prefs?.archived);
       const unread = chat.unreadCounts?.[currentUid] ?? 0;
-      if (filter === 'unread' && unread === 0) return false;
-      if (!q) return true;
 
+      if (filter === 'archived') {
+        if (!isArchived) return false;
+      } else {
+        if (isArchived) return false;
+        if (filter === 'unread' && unread === 0) return false;
+        if (filter === 'groups' && chat.type !== 'group') return false;
+      }
+
+      if (!q) return true;
       const peerUid = chat.members.find((m) => m !== currentUid) ?? '';
       const peer = peersByUid[peerUid];
       const title = (chat.name || peer?.displayName || peerUid).toLowerCase();
@@ -47,7 +81,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
         (chat.lastMessage || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, currentUid, filter, peersByUid, query]);
+  }, [chats, chatPrefsById, currentUid, filter, peersByUid, query]);
 
   return (
     <section className="nx-chatlist-panel" aria-label="Conversations">
@@ -56,7 +90,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           padding: '20px 16px 12px',
           display: 'flex',
           flexDirection: 'column',
-          gap: 14,
+          gap: 12,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -91,9 +125,11 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           leadingIcon={<Search size={16} />}
         />
 
-        <div style={{ display: 'flex', gap: 6 }}>
-          {(['all', 'unread'] as FilterTab[]).map((tab) => {
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {(['all', 'unread', 'groups', 'archived'] as FilterTab[]).map((tab) => {
             const active = filter === tab;
+            const label =
+              tab === 'archived' && archivedCount > 0 ? `Archived (${archivedCount})` : tab;
             return (
               <button
                 key={tab}
@@ -101,7 +137,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                 onClick={() => setFilter(tab)}
                 style={{
                   height: 30,
-                  padding: '0 12px',
+                  padding: '0 11px',
                   borderRadius: 'var(--nx-radius-pill)',
                   border: `1px solid ${active ? 'transparent' : 'var(--nx-border)'}`,
                   backgroundColor: active ? 'var(--nx-brand)' : 'transparent',
@@ -112,7 +148,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                   transition: 'all var(--nx-transition)',
                 }}
               >
-                {tab}
+                {label}
               </button>
             );
           })}
@@ -138,20 +174,30 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           >
             <MessageSquarePlus size={26} style={{ color: 'var(--nx-text-muted)' }} />
             <div style={{ fontWeight: 600, color: 'var(--nx-text-primary)', fontSize: 14 }}>
-              {query.trim() ? 'No matching conversations' : 'No conversations yet'}
+              {filter === 'archived'
+                ? 'No archived chats'
+                : filter === 'groups'
+                  ? 'No groups yet'
+                  : 'No conversations yet'}
             </div>
             <div style={{ fontSize: 12.5 }}>
-              {query.trim()
-                ? `Nothing matched "${query}".`
-                : 'Search for a username in Contacts to start a real-time chat.'}
+              {filter === 'groups'
+                ? 'Create a group to chat with multiple members.'
+                : 'Search users by username in Contacts or create a new group.'}
             </div>
           </div>
         ) : (
           filteredChats.map((chat) => {
             const isSelected = chat.chatId === selectedChatId;
+            const isGroup = chat.type === 'group';
             const peerUid = chat.members.find((m) => m !== currentUid) ?? '';
             const peer = peersByUid[peerUid];
-            const title = chat.name || peer?.displayName || 'NEXORA User';
+            const prefs = chatPrefsById[chat.chatId];
+            const title = isGroup
+              ? chat.name || 'Group Chat'
+              : peer?.displayName || 'NEXORA User';
+            const avatarUrl = isGroup ? chat.photoUrl : peer?.photoUrl;
+            const isOnline = !isGroup && Boolean(presenceByUid[peerUid]?.isOnline);
             const unread = chat.unreadCounts?.[currentUid] ?? 0;
             const lastText = chat.lastMessage
               ? chat.lastMessageSenderId === currentUid
@@ -170,9 +216,9 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
               >
                 <Avatar
                   name={title}
-                  photoUrl={peer?.photoUrl}
+                  photoUrl={avatarUrl}
                   size="md"
-                  online={Boolean(peer?.isOnline)}
+                  online={isOnline}
                   ringColor={isSelected ? 'var(--nx-brand-container)' : 'var(--nx-bg-panel)'}
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -181,29 +227,47 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      gap: 8,
+                      gap: 6,
                     }}
                   >
                     <span
                       style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
                         fontWeight: 600,
                         fontSize: 14,
                         color: 'var(--nx-text-primary)',
-                        whiteSpace: 'nowrap',
+                        minWidth: 0,
                         overflow: 'hidden',
-                        textOverflow: 'ellipsis',
                       }}
                     >
-                      {title}
+                      {isGroup && (
+                        <Users size={13} style={{ color: 'var(--nx-brand)', flexShrink: 0 }} />
+                      )}
+                      <span
+                        style={{
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {title}
+                      </span>
                     </span>
                     <span
                       style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
                         fontSize: 11.5,
-                        color: unread > 0 ? 'var(--nx-brand)' : 'var(--nx-text-muted)',
+                        color: unread > 0 && !prefs?.muted ? 'var(--nx-brand)' : 'var(--nx-text-muted)',
                         fontWeight: unread > 0 ? 600 : 400,
                         flexShrink: 0,
                       }}
                     >
+                      {prefs?.pinned && <Pin size={11} style={{ color: 'var(--nx-brand)' }} />}
+                      {prefs?.muted && <BellOff size={11} style={{ color: 'var(--nx-text-muted)' }} />}
                       {timeLabel}
                     </span>
                   </div>
@@ -228,7 +292,9 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                     >
                       {lastText}
                     </span>
-                    {unread > 0 && <Badge variant="brand">{unread}</Badge>}
+                    {unread > 0 && (
+                      <Badge variant={prefs?.muted ? 'subtle' : 'brand'}>{unread}</Badge>
+                    )}
                   </div>
                 </div>
               </button>
@@ -242,15 +308,25 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           padding: '12px 16px 16px',
           borderTop: '1px solid var(--nx-border)',
           backgroundColor: 'var(--nx-bg-panel)',
+          display: 'flex',
+          gap: 8,
         }}
       >
         <Button
           variant="primary"
-          fullWidth
-          leftIcon={<Plus size={17} />}
+          leftIcon={<Plus size={16} />}
           onClick={onNewChatClick}
+          style={{ flex: 1 }}
         >
           New Chat
+        </Button>
+        <Button
+          variant="secondary"
+          leftIcon={<Users size={15} />}
+          onClick={onNewGroupClick}
+          style={{ flex: 1 }}
+        >
+          New Group
         </Button>
       </div>
     </section>

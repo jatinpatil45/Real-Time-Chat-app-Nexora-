@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,13 +37,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.nexora.messaging.auth.AuthUiState
+import com.nexora.messaging.auth.UserProfile
+import com.nexora.messaging.ui.components.NexoraAvatar
 import com.nexora.messaging.ui.components.NexoraDangerButton
+import com.nexora.messaging.ui.components.NexoraSecondaryButton
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 import com.nexora.messaging.ui.theme.ThemeMode
 
 @Composable
 fun SettingsScreen(
     uiState: AuthUiState,
+    blockedUids: Set<String>,
+    peersByUid: Map<String, UserProfile>,
+    onUnblockUser: (String) -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     onLogout: () -> Unit
@@ -128,6 +135,67 @@ fun SettingsScreen(
             }
         }
 
+        // Blocked Users Management (synced across Web & Android)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = colors.bgPanel,
+            border = BorderStroke(1.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Blocked Users (${blockedUids.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                if (blockedUids.isEmpty()) {
+                    Text(
+                        text = "You haven't blocked any users.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    blockedUids.forEach { blockedUid ->
+                        val user = peersByUid[blockedUid]
+                        val label = user?.displayName?.ifBlank { null } ?: blockedUid
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            NexoraAvatar(
+                                name = label,
+                                photoUrl = user?.photoUrl,
+                                size = 38.dp,
+                                ringColor = colors.bgPanel
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                                if (!user?.username.isNullOrBlank()) {
+                                    Text(
+                                        text = "@${user!!.username}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            NexoraSecondaryButton(
+                                text = "Unblock",
+                                onClick = { onUnblockUser(blockedUid) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Privacy & Notifications
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -147,14 +215,14 @@ fun SettingsScreen(
 
                 SettingToggleRow(
                     title = "Read Receipts",
-                    subtitle = "Display double-check delivery ticks",
+                    subtitle = "Efficient per-user read cursors across platforms",
                     checked = readReceipts,
                     onCheckedChange = { readReceipts = it }
                 )
                 HorizontalDivider(color = colors.border)
                 SettingToggleRow(
                     title = "Online Presence",
-                    subtitle = "Sync status via Realtime Database",
+                    subtitle = "Multi-device Realtime Database presence with onDisconnect",
                     checked = onlinePresence,
                     onCheckedChange = { onlinePresence = it }
                 )

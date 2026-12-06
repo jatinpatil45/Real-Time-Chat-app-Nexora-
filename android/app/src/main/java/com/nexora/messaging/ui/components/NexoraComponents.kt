@@ -121,11 +121,12 @@ fun NexoraAvatar(
 ) {
     val colors = NexoraThemeDefaults.colors
     val gradient = AvatarGradients[abs(name.hashCode()) % AvatarGradients.size]
+    val resolvedPhotoUrl = com.nexora.messaging.firebase.FirebaseEmulatorConfig.resolveStorageUrl(photoUrl)
 
     Box(modifier = Modifier.size(size)) {
-        if (!photoUrl.isNullOrBlank()) {
+        if (!resolvedPhotoUrl.isNullOrBlank()) {
             SubcomposeAsyncImage(
-                model = photoUrl,
+                model = resolvedPhotoUrl,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

@@ -46,6 +46,8 @@ import com.nexora.messaging.ui.components.NexoraLogo
 import com.nexora.messaging.ui.screens.ChatListScreen
 import com.nexora.messaging.ui.screens.ContactsScreen
 import com.nexora.messaging.ui.screens.ConversationScreen
+import com.nexora.messaging.ui.screens.CreateGroupScreen
+import com.nexora.messaging.ui.screens.GroupInfoScreen
 import com.nexora.messaging.ui.screens.LoginScreen
 import com.nexora.messaging.ui.screens.ProfileScreen
 import com.nexora.messaging.ui.screens.RegisterScreen
@@ -61,9 +63,12 @@ object NexoraRoutes {
     const val CONTACTS = "contacts"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
+    const val CREATE_GROUP = "create_group"
     const val CONVERSATION = "conversation/{chatId}"
+    const val GROUP_INFO = "group_info/{chatId}"
 
     fun conversation(chatId: String): String = "conversation/$chatId"
+    fun groupInfo(chatId: String): String = "group_info/$chatId"
 }
 
 private data class BottomNavTab(
@@ -240,7 +245,20 @@ fun NexoraApp(
                                 navController.navigate(NexoraRoutes.conversation(chatId))
                             },
                             onNewChatClick = { navController.navigate(NexoraRoutes.CONTACTS) },
+                            onNewGroupClick = { navController.navigate(NexoraRoutes.CREATE_GROUP) },
                             onToggleTheme = toggleTheme
+                        )
+                    }
+
+                    composable(NexoraRoutes.CREATE_GROUP) {
+                        CreateGroupScreen(
+                            currentUid = uid,
+                            onBack = { navController.popBackStack() },
+                            onGroupCreated = { chatId ->
+                                navController.navigate(NexoraRoutes.conversation(chatId)) {
+                                    popUpTo(NexoraRoutes.CHATS)
+                                }
+                            }
                         )
                     }
 
@@ -253,7 +271,34 @@ fun NexoraApp(
                             chatId = chatId,
                             currentUid = uid,
                             currentUserName = currentUserName,
+                            chatPrefs = chatListState.chatPrefsById[chatId],
+                            blockedUids = chatListState.blockedUids,
+                            onUpdatePref = { pinned, archived, muted ->
+                                chatListViewModel.updateChatPref(chatId, pinned, archived, muted)
+                            },
+                            onOpenGroupInfo = { id ->
+                                navController.navigate(NexoraRoutes.groupInfo(id))
+                            },
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = NexoraRoutes.GROUP_INFO,
+                        arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+                    ) { entry ->
+                        val chatId = entry.arguments?.getString("chatId").orEmpty()
+                        GroupInfoScreen(
+                            chatId = chatId,
+                            currentUid = uid,
+                            chatPrefs = chatListState.chatPrefsById[chatId],
+                            onUpdatePref = { pinned, archived, muted ->
+                                chatListViewModel.updateChatPref(chatId, pinned, archived, muted)
+                            },
+                            onBack = { navController.popBackStack() },
+                            onLeftGroup = {
+                                navController.popBackStack(NexoraRoutes.CHATS, inclusive = false)
+                            }
                         )
                     }
 
@@ -284,6 +329,9 @@ fun NexoraApp(
                     composable(NexoraRoutes.SETTINGS) {
                         SettingsScreen(
                             uiState = authState,
+                            blockedUids = chatListState.blockedUids,
+                            peersByUid = chatListState.peersByUid,
+                            onUnblockUser = { targetUid -> chatListViewModel.unblockUser(targetUid) },
                             themeMode = themeMode,
                             onThemeModeChange = { themeMode = it },
                             onLogout = { authViewModel.logout() }

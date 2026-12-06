@@ -39,6 +39,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onNavigate }) => {
 
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null,
@@ -92,9 +93,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onNavigate }) => {
     if (!file || !user) return;
 
     setUploadingPhoto(true);
+    setUploadPercent(0);
     setFeedback(null);
     try {
-      await uploadProfilePhoto(user.uid, file);
+      await uploadProfilePhoto(user.uid, file, (pct) => setUploadPercent(pct));
       setFeedback({
         kind: 'success',
         text: 'Profile photo uploaded to Firebase Storage and saved to your profile.',
@@ -103,6 +105,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onNavigate }) => {
       setFeedback({ kind: 'error', text: mapFirebaseError(err) });
     } finally {
       setUploadingPhoto(false);
+      setUploadPercent(null);
     }
   };
 
@@ -310,7 +313,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onNavigate }) => {
             leftIcon={<Camera size={15} />}
             onClick={() => fileInputRef.current?.click()}
           >
-            {uploadingPhoto ? 'Uploading...' : 'Upload Photo'}
+            {uploadingPhoto
+              ? `Uploading${uploadPercent !== null ? ` (${uploadPercent}%)` : '...'}`
+              : 'Upload Photo'}
           </Button>
         </section>
 
