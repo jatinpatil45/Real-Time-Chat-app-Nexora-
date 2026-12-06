@@ -1,12 +1,14 @@
 import React from 'react';
-import { MessageSquare, Settings, User, Users } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus, Settings, User, Users } from 'lucide-react';
+import { Button } from '../design-system/components';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { ChatListPanel } from '../components/ChatListPanel';
 import { ConversationPanel } from '../components/ConversationPanel';
 import { ContactsScreen } from '../screens/ContactsScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
-import { PREVIEW_CHATS } from '../data/uiPreviewData';
+import { useAuth } from '../auth/AuthContext';
+import { useUserChats } from '../hooks/useUserChats';
 import type { AppRoute, AppSection } from '../navigation/useAppRoute';
 
 interface AppShellProps {
@@ -26,9 +28,14 @@ const MOBILE_TABS: Array<{
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
-  const totalUnread = PREVIEW_CHATS.reduce((sum, c) => sum + c.unread, 0);
-  const activeChat =
-    PREVIEW_CHATS.find((c) => c.id === route.chatId) ?? PREVIEW_CHATS[0];
+  const { user, profile } = useAuth();
+  const currentUid = user?.uid ?? '';
+  const currentUserName = profile?.displayName || user?.displayName || 'You';
+  const { chats, peersByUid, totalUnread, loading } = useUserChats(user?.uid);
+
+  const selectedChat = route.chatId
+    ? chats.find((c) => c.chatId === route.chatId) ?? null
+    : chats[0] ?? null;
 
   const isMobileThreadOpen = route.section === 'messages' && Boolean(route.chatId);
 
@@ -47,15 +54,57 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
         {route.section === 'messages' && (
           <>
             <ChatListPanel
-              chats={PREVIEW_CHATS}
-              selectedChatId={activeChat.id}
+              currentUid={currentUid}
+              chats={chats}
+              peersByUid={peersByUid}
+              selectedChatId={selectedChat?.chatId ?? null}
+              loading={loading}
               onSelectChat={(chatId) => onNavigate('messages', chatId)}
               onNewChatClick={() => onNavigate('contacts', null)}
             />
-            <ConversationPanel
-              chat={activeChat}
-              onBackMobile={() => onNavigate('messages', null)}
-            />
+
+            {selectedChat ? (
+              <ConversationPanel
+                currentUid={currentUid}
+                currentUserName={currentUserName}
+                chat={selectedChat}
+                peer={
+                  peersByUid[selectedChat.members.find((m) => m !== currentUid) ?? ''] ?? null
+                }
+                onBackMobile={() => onNavigate('messages', null)}
+              />
+            ) : (
+              <div
+                className="nx-conversation-wrap"
+                style={{
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 32,
+                  textAlign: 'center',
+                }}
+              >
+                <div
+                  style={{
+                    maxWidth: 360,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <MessageSquarePlus size={36} style={{ color: 'var(--nx-brand)' }} />
+                  <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>
+                    Start a private conversation
+                  </h2>
+                  <p style={{ margin: 0, fontSize: 13.5, color: 'var(--nx-text-secondary)' }}>
+                    Search users by username in Contacts to open a real-time 1:1 chat.
+                  </p>
+                  <Button variant="primary" onClick={() => onNavigate('contacts', null)}>
+                    Search Users
+                  </Button>
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -72,7 +121,6 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
         )}
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
       <nav
         className="nx-mobile-bottom-nav"
         data-hidden={isMobileThreadOpen ? 'true' : 'false'}

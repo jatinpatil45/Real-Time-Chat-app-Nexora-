@@ -2,6 +2,32 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "presence": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid",
+        "lastSeen": {
+          ".validate": "newData.isNumber()"
+        },
+        "connections": {
+          "$connId": {
+            ".validate": "newData.hasChildren(['platform', 'connectedAt'])",
+            "platform": {
+              ".validate": "newData.isString() && (newData.val() === 'web' || newData.val() === 'android')"
+            },
+            "connectedAt": {
+              ".validate": "newData.isNumber()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
     "status": {
       "$uid": {
         ".read": "auth != null",
@@ -43,6 +69,9 @@
           ".validate": "newData.hasChildren(['isTyping', 'updatedAt'])",
           "isTyping": {
             ".validate": "newData.isBoolean()"
+          },
+          "displayName": {
+            ".validate": "newData.isString() && newData.val().length <= 80"
           },
           "updatedAt": {
             ".validate": "newData.isNumber()"

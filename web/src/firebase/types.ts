@@ -6,7 +6,7 @@
 
 export type PlatformType = 'web' | 'android';
 
-export type ChatType = 'direct' | 'group';
+export type ChatType = 'private' | 'group';
 
 export type MessageType =
   | 'text'
@@ -70,74 +70,82 @@ export interface UsernameReservation {
   createdAt: FirestoreTimestampLike;
 }
 
-/** Embedded last-message preview on chats/{chatId} */
-export interface ChatLastMessagePreview {
-  messageId: string;
-  text: string;
-  type: MessageType;
-  senderId: string;
-  sentAt: FirestoreTimestampLike;
+/** Subcollection: users/{userId}/chatPrefs/{chatId} (private to owner) */
+export interface UserChatPrefs {
+  chatId: string;
+  pinned: boolean;
+  archived: boolean;
+  muted: boolean;
+  updatedAt: FirestoreTimestampLike;
 }
 
 /** Collection: chats/{chatId} */
 export interface ChatDocument {
+  chatId: string;
   type: ChatType;
-  participantIds: string[];
-  adminIds: string[];
-  /** Deterministic sorted "uidA_uidB" key for 1:1 chats; null for groups */
-  directKey: string | null;
-  name: string | null;
-  description: string | null;
-  photoURL: string | null;
+  members: string[];
+  lastMessage: string;
+  lastMessageType: MessageType | null;
+  lastMessageSenderId?: string | null;
+  lastMessageAt: FirestoreTimestampLike | null;
+  unreadCounts: Record<string, number>;
+  /** Efficient per-user delivery & read cursors (no O(N) historical message writes) */
+  deliveredCursors?: Record<string, FirestoreTimestampLike>;
+  readCursors?: Record<string, FirestoreTimestampLike>;
   createdBy: string;
   createdAt: FirestoreTimestampLike;
   updatedAt: FirestoreTimestampLike;
-  lastMessage: ChatLastMessagePreview | null;
-  /** Map of participant UID -> unread message count */
-  unreadCounts: Record<string, number>;
+  adminIds?: string[];
+  name?: string | null;
+  description?: string | null;
+  photoUrl?: string | null;
 }
 
-/** Attachment metadata embedded on media messages */
-export interface MessageMediaAttachment {
+/** Media attachment metadata stored in Firestore (actual binary lives in Firebase Storage) */
+export interface MediaAttachmentMetadata {
   url: string;
   storagePath: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
-  width?: number;
-  height?: number;
-  durationMs?: number;
-  thumbnailUrl?: string;
+}
+
+/** Reply reference embedded on a message */
+export interface ReplyToSnapshot {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
 }
 
 /** Subcollection: chats/{chatId}/messages/{messageId} */
 export interface ChatMessage {
-  chatId: string;
+  messageId: string;
   senderId: string;
+  text: string;
   type: MessageType;
-  text: string | null;
-  media: MessageMediaAttachment | null;
-  replyToMessageId: string | null;
-  /** Map of emoji -> array of reacting UIDs */
-  reactions: Record<string, string[]>;
-  deliveredTo: string[];
-  readBy: string[];
+  media?: MediaAttachmentMetadata | null;
+  createdAt: FirestoreTimestampLike | null;
   editedAt: FirestoreTimestampLike | null;
-  deletedForEveryone: boolean;
-  deletedFor: string[];
-  createdAt: FirestoreTimestampLike;
+  replyTo: ReplyToSnapshot | null;
+  deleted: boolean;
 }
 
-/** Realtime Database: /status/{userId} */
-export interface UserPresenceNode {
-  state: 'online' | 'offline';
-  lastChanged: number;
-  platform: PlatformType;
-  connections?: Record<string, boolean>;
+/** Realtime Database: /presence/{userId} (multi-device connection map + lastSeen) */
+export interface UserPresenceRecord {
+  lastSeen?: number;
+  connections?: Record<string, { platform: PlatformType; connectedAt: number }>;
+}
+
+export interface ComputedPresence {
+  isOnline: boolean;
+  activeDeviceCount: number;
+  lastSeen: number | null;
 }
 
 /** Realtime Database: /typing/{chatId}/{userId} */
 export interface TypingIndicatorNode {
   isTyping: boolean;
+  displayName?: string;
   updatedAt: number;
 }

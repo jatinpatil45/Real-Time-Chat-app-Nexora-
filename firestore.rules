@@ -34,6 +34,10 @@ service cloud.firestore {
       return !data.keys().hasAny(['password', 'passwordHash', 'secret', 'privateKey']);
     }
 
+    function hasNoBase64Payload(text) {
+      return !(text is string && text.matches('(?s).*data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,.*'));
+    }
+
     function isValidUserSettings(settings) {
       return settings is map
         && settings.readReceipts is bool
@@ -63,10 +67,10 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/chats/$(chatId));
     }
 
-    function isChatParticipant(chatData) {
+    function isChatMember(chatData) {
       return isSignedIn()
-        && chatData.participantIds is list
-        && request.auth.uid in chatData.participantIds;
+        && chatData.members is list
+        && request.auth.uid in chatData.members;
     }
 
     function isChatAdmin(chatData) {
@@ -75,25 +79,49 @@ service cloud.firestore {
         && request.auth.uid in chatData.adminIds;
     }
 
-    function isValidMedia(media) {
+    // For private 1:1 chats, verify neither user has blocked the other
+    function isNotBlockedInPrivateChat(chatData) {
+      return chatData.type != 'private' || (
+        !exists(/databases/$(database)/documents/users/$(chatData.members[0])/blocked/$(chatData.members[1]))
+        && !exists(/databases/$(database)/documents/users/$(chatData.members[1])/blocked/$(chatData.members[0]))
+      );
+    }
+
+    function isValidReplyTo(replyTo) {
+      return replyTo == null || (
+        replyTo is map
+        && isValidString(replyTo.messageId, 1, 128)
+        && isValidString(replyTo.senderId, 1, 128)
+        && isValidString(replyTo.senderName, 1, 80)
+        && replyTo.text is string
+        && replyTo.text.size() <= 500
+        && hasNoBase64Payload(replyTo.text)
+      );
+    }
+
+    function isValidMediaMetadata(media, msgType) {
       return media is map
         && isValidString(media.url, 1, 2048)
+        && hasNoBase64Payload(media.url)
         && isValidString(media.storagePath, 1, 1024)
         && isValidString(media.fileName, 1, 255)
         && isValidString(media.mimeType, 3, 128)
         && media.sizeBytes is int
         && media.sizeBytes > 0
-        && media.sizeBytes <= 52428800; // 50 MB max
+        && (
+          (msgType == 'image' && media.sizeBytes <= 10 * 1024 * 1024)
+          || (msgType == 'video' && media.sizeBytes <= 50 * 1024 * 1024)
+          || (msgType == 'audio' && media.sizeBytes <= 15 * 1024 * 1024)
+          || (msgType == 'document' && media.sizeBytes <= 25 * 1024 * 1024)
+        );
     }
 
     // -------------------------------------------------------------------------
-    // Users & Private Subcollections (Devices / FCM Tokens & Blocked Users)
+    // Users & Private Subcollections (Devices, Blocked Users, Chat Prefs)
     // -------------------------------------------------------------------------
     match /users/{userId} {
       allow read: if isSignedIn();
 
-      // Atomic username reservation check via getAfter() guarantees every profile
-      // owns its unique lowercase username reservation in usernames/{usernameLower}.
       allow create: if isOwner(userId)
         && isValidUserProfileFields(request.resource.data, userId)
         && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId;
@@ -109,7 +137,7 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId);
 
-      // FCM device tokens: strictly private to the owning user
+      // Private FCM device tokens
       match /devices/{deviceId} {
         allow read, delete: if isOwner(userId);
 
@@ -119,13 +147,25 @@ service cloud.firestore {
           && request.resource.data.notificationsEnabled is bool;
       }
 
-      // Blocked users list: strictly private to the owning user
+      // Private blocked users list (owner-only read/write; rules check exists() across users)
       match /blocked/{blockedUserId} {
         allow read, delete: if isOwner(userId);
 
         allow create, update: if isOwner(userId)
           && blockedUserId != userId
           && request.resource.data.blockedUid == blockedUserId;
+      }
+
+      // Private per-user chat preferences (Pinning, Archiving, Muting) synced across Web & Android
+      match /chatPrefs/{chatId} {
+        allow read, delete: if isOwner(userId);
+
+        allow create, update: if isOwner(userId)
+          && request.resource.data.chatId == chatId
+          && request.resource.data.pinned is bool
+          && request.resource.data.archived is bool
+          && request.resource.data.muted is bool
+          && request.resource.data.updatedAt is timestamp;
       }
     }
 
@@ -141,149 +181,173 @@ service cloud.firestore {
         && request.resource.data.usernameLower == usernameLower
         && request.resource.data.createdAt is timestamp;
 
-      // Immutable once claimed; to change username, delete old + create new atomically
       allow update: if false;
 
       allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
     }
 
     // -------------------------------------------------------------------------
-    // Chats (1:1 Direct and Group Conversations)
+    // Chats (Private 1:1 & Group Conversations)
+    // Includes efficient per-user deliveredCursors & readCursors maps
     // -------------------------------------------------------------------------
     match /chats/{chatId} {
-      allow read: if isChatParticipant(resource.data);
+      allow get: if isSignedIn() && (
+        (resource != null && request.auth.uid in resource.data.members)
+        || (resource == null && chatId.matches('^dm_.*' + request.auth.uid + '.*$'))
+      );
+
+      allow list: if isSignedIn() && request.auth.uid in resource.data.members;
 
       allow create: if isSignedIn()
-        && request.resource.data.type in ['direct', 'group']
+        && request.resource.data.chatId == chatId
+        && request.resource.data.type in ['private', 'group']
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.participantIds is list
-        && request.auth.uid in request.resource.data.participantIds
+        && request.resource.data.members is list
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 500
+        && hasNoBase64Payload(request.resource.data.lastMessage)
+        && (request.resource.data.lastMessageType == null || request.resource.data.lastMessageType in ['text', 'image', 'video', 'audio', 'document', 'system'])
+        && (request.resource.data.lastMessageAt == null || request.resource.data.lastMessageAt is timestamp)
         && request.resource.data.unreadCounts is map
+        && (!('deliveredCursors' in request.resource.data.keys()) || request.resource.data.deliveredCursors is map)
+        && (!('readCursors' in request.resource.data.keys()) || request.resource.data.readCursors is map)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
         && (
           (
-            request.resource.data.type == 'direct'
-            && request.resource.data.participantIds.size() == 2
-            && isValidString(request.resource.data.directKey, 3, 256)
-            && request.resource.data.name == null
+            request.resource.data.type == 'private'
+            && request.resource.data.members.size() == 2
+            && request.resource.data.members[0] != request.resource.data.members[1]
+            && chatId == ('dm_' + request.resource.data.members[0] + '_' + request.resource.data.members[1])
           ) || (
             request.resource.data.type == 'group'
-            && request.resource.data.participantIds.size() >= 2
-            && request.resource.data.participantIds.size() <= 256
+            && request.resource.data.members.size() >= 2
+            && request.resource.data.members.size() <= 256
             && request.resource.data.adminIds is list
             && request.auth.uid in request.resource.data.adminIds
             && isValidString(request.resource.data.name, 1, 100)
             && isValidOptionalString(request.resource.data.description, 500)
-            && request.resource.data.directKey == null
+            && isValidOptionalString(request.resource.data.photoUrl, 2048)
           )
         );
 
-      allow update: if isChatParticipant(resource.data)
+      allow update: if isChatMember(resource.data)
+        && request.resource.data.chatId == resource.data.chatId
         && request.resource.data.type == resource.data.type
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.directKey == resource.data.directKey
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() <= 500
+        && hasNoBase64Payload(request.resource.data.lastMessage)
+        && request.resource.data.updatedAt is timestamp
         && (
-          // Direct chat: participants may only update messaging metadata
+          // Private chat: members can update messaging state and per-user delivery/read cursors
           (
-            resource.data.type == 'direct'
-            && request.resource.data.participantIds == resource.data.participantIds
-            && request.resource.data.adminIds == resource.data.adminIds
+            resource.data.type == 'private'
+            && request.resource.data.members == resource.data.members
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['lastMessage', 'updatedAt', 'unreadCounts'])
+                 .hasOnly(['lastMessage', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt', 'unreadCounts', 'deliveredCursors', 'readCursors'])
           ) ||
-          // Group chat — Admin updates (membership, metadata, or messaging state)
+          // Group chat — Admin updates (name, description, photoUrl, members, adminIds, messaging state)
           (
             resource.data.type == 'group'
             && isChatAdmin(resource.data)
-            && request.resource.data.participantIds is list
-            && request.resource.data.participantIds.size() >= 1
-            && request.resource.data.participantIds.size() <= 256
+            && request.resource.data.members is list
+            && request.resource.data.members.size() >= 1
+            && request.resource.data.members.size() <= 256
             && request.resource.data.adminIds is list
             && request.resource.data.adminIds.size() >= 1
+            && request.resource.data.members.hasAll(request.resource.data.adminIds)
             && isValidString(request.resource.data.name, 1, 100)
             && isValidOptionalString(request.resource.data.description, 500)
+            && isValidOptionalString(request.resource.data.photoUrl, 2048)
           ) ||
-          // Group chat — Non-admin member updating messaging metadata
+          // Group chat — Regular member updating messaging state & per-user delivery/read cursors
           (
             resource.data.type == 'group'
-            && request.resource.data.participantIds == resource.data.participantIds
+            && request.resource.data.members == resource.data.members
             && request.resource.data.adminIds == resource.data.adminIds
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['lastMessage', 'updatedAt', 'unreadCounts'])
+                 .hasOnly(['lastMessage', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt', 'unreadCounts', 'deliveredCursors', 'readCursors'])
           ) ||
-          // Group chat — Member leaving the group (removing only themselves)
+          // Group chat — Any member leaving the group (removing only themselves)
           (
             resource.data.type == 'group'
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['participantIds', 'updatedAt'])
-            && !(request.auth.uid in request.resource.data.participantIds)
-            && request.resource.data.participantIds.size() == resource.data.participantIds.size() - 1
-            && resource.data.participantIds.hasAll(request.resource.data.participantIds)
+                 .hasOnly(['members', 'adminIds', 'updatedAt'])
+            && !(request.auth.uid in request.resource.data.members)
+            && !(request.auth.uid in request.resource.data.adminIds)
+            && request.resource.data.members.size() == resource.data.members.size() - 1
+            && resource.data.members.hasAll(request.resource.data.members)
+            && (request.resource.data.members.size() == 0 || request.resource.data.adminIds.size() >= 1)
+            && request.resource.data.members.hasAll(request.resource.data.adminIds)
           )
         );
 
       allow delete: if resource.data.type == 'group' && isChatAdmin(resource.data);
 
       // -----------------------------------------------------------------------
-      // Messages Subcollection
+      // Messages Subcollection (Text, Image, Video, Audio, Document, System)
       // -----------------------------------------------------------------------
       match /messages/{messageId} {
         allow read: if isSignedIn()
-          && request.auth.uid in getChat(chatId).data.participantIds;
+          && request.auth.uid in getChat(chatId).data.members;
 
         allow create: if isSignedIn()
-          && request.auth.uid in getChat(chatId).data.participantIds
-          && request.resource.data.chatId == chatId
+          && request.auth.uid in getChat(chatId).data.members
+          && isNotBlockedInPrivateChat(getChat(chatId).data)
+          && request.resource.data.messageId == messageId
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.type in ['text', 'image', 'video', 'audio', 'document', 'system']
-          && request.resource.data.deletedForEveryone == false
-          && request.resource.data.reactions is map
-          && request.resource.data.deliveredTo is list
-          && request.resource.data.readBy is list
-          && request.resource.data.deletedFor is list
+          && request.resource.data.deleted == false
+          && request.resource.data.editedAt == null
+          && request.resource.data.createdAt is timestamp
+          && isValidReplyTo(request.resource.data.replyTo)
           && (
             (
               request.resource.data.type == 'text'
               && isValidString(request.resource.data.text, 1, 4000)
-              && request.resource.data.media == null
+              && hasNoBase64Payload(request.resource.data.text)
+              && (!('media' in request.resource.data.keys()) || request.resource.data.media == null)
             ) || (
               request.resource.data.type in ['image', 'video', 'audio', 'document']
-              && isValidOptionalString(request.resource.data.text, 4000)
-              && isValidMedia(request.resource.data.media)
+              && request.resource.data.text is string
+              && request.resource.data.text.size() <= 4000
+              && hasNoBase64Payload(request.resource.data.text)
+              && isValidMediaMetadata(request.resource.data.media, request.resource.data.type)
             ) || (
               request.resource.data.type == 'system'
               && isValidString(request.resource.data.text, 1, 500)
-              && request.resource.data.media == null
+              && hasNoBase64Payload(request.resource.data.text)
             )
           );
 
         allow update: if isSignedIn()
-          && request.auth.uid in getChat(chatId).data.participantIds
-          && request.resource.data.chatId == resource.data.chatId
+          && request.auth.uid in getChat(chatId).data.members
+          && resource.data.senderId == request.auth.uid
+          && resource.data.deleted == false
+          && request.resource.data.messageId == resource.data.messageId
           && request.resource.data.senderId == resource.data.senderId
           && request.resource.data.type == resource.data.type
           && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.replyTo == resource.data.replyTo
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['text', 'media', 'editedAt', 'deleted'])
+          && request.resource.data.editedAt is timestamp
           && (
-            // Sender can edit text, soft-delete for everyone, or update receipts/reactions
             (
-              resource.data.senderId == request.auth.uid
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['text', 'media', 'editedAt', 'deletedForEveryone', 'reactions', 'deliveredTo', 'readBy', 'deletedFor'])
-              && (
-                request.resource.data.deletedForEveryone == false
-                || (request.resource.data.text == null && request.resource.data.media == null)
-              )
-              && isValidOptionalString(request.resource.data.text, 4000)
-            ) ||
-            // Other participants may ONLY update reactions, delivery/read receipts, or local deleteFor
-            (
-              resource.data.senderId != request.auth.uid
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['reactions', 'deliveredTo', 'readBy', 'deletedFor'])
+              request.resource.data.deleted == true
+              && request.resource.data.text == ''
+              && (!('media' in request.resource.data.keys()) || request.resource.data.media == null)
+            ) || (
+              request.resource.data.deleted == false
+              && resource.data.type == 'text'
+              && isValidString(request.resource.data.text, 1, 4000)
+              && hasNoBase64Payload(request.resource.data.text)
             )
           );
 
-        // Hard deletes blocked; use soft-delete fields for cross-device sync integrity
         allow delete: if false;
       }
     }

@@ -11,6 +11,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +22,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +41,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.nexora.messaging.auth.AuthViewModel
+import com.nexora.messaging.chat.ChatListViewModel
 import com.nexora.messaging.ui.components.NexoraLogo
 import com.nexora.messaging.ui.screens.ChatListScreen
 import com.nexora.messaging.ui.screens.ContactsScreen
@@ -77,10 +81,17 @@ private val BottomTabs = listOf(
 
 @Composable
 fun NexoraApp(
-    authViewModel: AuthViewModel = viewModel()
+    authViewModel: AuthViewModel = viewModel(),
+    chatListViewModel: ChatListViewModel = viewModel()
 ) {
     var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
     val authState by authViewModel.uiState.collectAsState()
+    val chatListState by chatListViewModel.uiState.collectAsState()
+
+    val currentUid = authState.firebaseUser?.uid
+    LaunchedEffect(currentUid) {
+        chatListViewModel.bindUser(currentUid)
+    }
 
     NexoraTheme(themeMode = themeMode) {
         val colors = NexoraThemeDefaults.colors
@@ -88,7 +99,7 @@ fun NexoraApp(
             themeMode = if (colors.isDark) ThemeMode.LIGHT else ThemeMode.DARK
         }
 
-        // 1. Session restoration splash screen (prevents auth flicker)
+        // 1. Session restoration splash screen
         if (authState.isInitializing) {
             Column(
                 modifier = Modifier
@@ -142,6 +153,11 @@ fun NexoraApp(
         }
 
         // 3. Protected Main Application Graph (authenticated users only)
+        val uid = authState.firebaseUser!!.uid
+        val currentUserName = authState.profile?.displayName?.ifBlank { null }
+            ?: authState.firebaseUser?.displayName?.ifBlank { null }
+            ?: "You"
+
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
@@ -176,7 +192,22 @@ fun NexoraApp(
                                     }
                                 },
                                 icon = {
-                                    Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                    if (tab.route == NexoraRoutes.CHATS && chatListState.totalUnread > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(containerColor = colors.brandPrimary) {
+                                                    Text(
+                                                        text = chatListState.totalUnread.toString(),
+                                                        color = colors.onBrand
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                        }
+                                    } else {
+                                        Icon(imageVector = tab.icon, contentDescription = tab.label)
+                                    }
                                 },
                                 label = { Text(text = tab.label) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -203,6 +234,8 @@ fun NexoraApp(
                 ) {
                     composable(NexoraRoutes.CHATS) {
                         ChatListScreen(
+                            currentUid = uid,
+                            uiState = chatListState,
                             onOpenConversation = { chatId ->
                                 navController.navigate(NexoraRoutes.conversation(chatId))
                             },
@@ -218,12 +251,15 @@ fun NexoraApp(
                         val chatId = entry.arguments?.getString("chatId").orEmpty()
                         ConversationScreen(
                             chatId = chatId,
+                            currentUid = uid,
+                            currentUserName = currentUserName,
                             onBack = { navController.popBackStack() }
                         )
                     }
 
                     composable(NexoraRoutes.CONTACTS) {
                         ContactsScreen(
+                            currentUid = uid,
                             onOpenConversation = { chatId ->
                                 navController.navigate(NexoraRoutes.conversation(chatId))
                             }

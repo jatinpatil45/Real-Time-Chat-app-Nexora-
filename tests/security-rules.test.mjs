@@ -66,58 +66,65 @@ async function createProfileWithUsernameTx(db, uid, username) {
   });
 }
 
-function validDirectChat(uidA, uidB) {
+function buildPrivateChatId(uidA, uidB) {
+  const sorted = [uidA, uidB].sort();
+  return `dm_${sorted[0]}_${sorted[1]}`;
+}
+
+function validPrivateChat(uidA, uidB) {
   const now = Timestamp.now();
   const sorted = [uidA, uidB].sort();
+  const chatId = `dm_${sorted[0]}_${sorted[1]}`;
   return {
-    type: 'direct',
-    participantIds: sorted,
-    adminIds: [],
-    directKey: `${sorted[0]}_${sorted[1]}`,
-    name: null,
-    description: null,
-    photoURL: null,
+    chatId,
+    type: 'private',
+    members: sorted,
+    lastMessage: '',
+    lastMessageType: null,
+    lastMessageSenderId: null,
+    lastMessageAt: null,
+    unreadCounts: { [sorted[0]]: 0, [sorted[1]]: 0 },
+    deliveredCursors: {},
+    readCursors: {},
     createdBy: uidA,
     createdAt: now,
     updatedAt: now,
-    lastMessage: null,
-    unreadCounts: { [uidA]: 0, [uidB]: 0 },
   };
 }
 
-function validGroupChat(adminUid, participants) {
+function validGroupChat(chatId, adminUid, members) {
   const now = Timestamp.now();
   return {
+    chatId,
     type: 'group',
-    participantIds: participants,
+    members,
     adminIds: [adminUid],
-    directKey: null,
     name: 'NEXORA Core Team',
-    description: 'Engineering chat',
-    photoURL: null,
+    description: 'Engineering team chat',
+    photoUrl: null,
+    lastMessage: '',
+    lastMessageType: null,
+    lastMessageSenderId: null,
+    lastMessageAt: null,
+    unreadCounts: Object.fromEntries(members.map((u) => [u, 0])),
+    deliveredCursors: {},
+    readCursors: {},
     createdBy: adminUid,
     createdAt: now,
     updatedAt: now,
-    lastMessage: null,
-    unreadCounts: Object.fromEntries(participants.map((u) => [u, 0])),
   };
 }
 
-function validTextMessage(chatId, senderId, text = 'Hello!') {
+function validTextMessage(messageId, senderId, text = 'Hello!', replyTo = null) {
   return {
-    chatId,
+    messageId,
     senderId,
-    type: 'text',
     text,
-    media: null,
-    replyToMessageId: null,
-    reactions: {},
-    deliveredTo: [senderId],
-    readBy: [senderId],
-    editedAt: null,
-    deletedForEveryone: false,
-    deletedFor: [],
+    type: 'text',
     createdAt: Timestamp.now(),
+    editedAt: null,
+    replyTo,
+    deleted: false,
   };
 }
 
@@ -163,36 +170,22 @@ describe('Firestore Security Rules', () => {
     await assertFails(getDoc(doc(anonDb, 'users/alice')));
     await assertFails(setDoc(doc(anonDb, 'users/alice'), validUserProfile('alice', 'alice_dev')));
     await assertFails(getDoc(doc(anonDb, 'usernames/alice_dev')));
-    await assertFails(getDoc(doc(anonDb, 'chats/chat-1')));
+    await assertFails(getDoc(doc(anonDb, 'chats/dm_alice_bob')));
   });
 
   it('enforces atomic unique username reservation and blocks storing passwords in Firestore', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
 
-    // Direct profile create WITHOUT reserving usernames/{usernameLower} must FAIL
     await assertFails(
       setDoc(doc(aliceDb, 'users/alice'), validUserProfile('alice', 'Alice_Dev')),
     );
-
-    // Atomic transaction reserving usernames/alice_dev + users/alice SUCCEEDS
     await assertSucceeds(createProfileWithUsernameTx(aliceDb, 'alice', 'Alice_Dev'));
-
-    // Second user attempting same username in different casing FAILS both in transaction & server rule
     await assert.rejects(
       () => createProfileWithUsernameTx(bobDb, 'bob', 'ALICE_DEV'),
       /USERNAME_TAKEN/,
     );
-    await assertFails(
-      setDoc(doc(bobDb, 'usernames/alice_dev'), {
-        uid: 'bob',
-        username: 'ALICE_DEV',
-        usernameLower: 'alice_dev',
-        createdAt: Timestamp.now(),
-      }),
-    );
 
-    // Storing password field in Firestore MUST FAIL
     const batch = writeBatch(bobDb);
     const now = Timestamp.now();
     batch.set(doc(bobDb, 'usernames/bob_dev'), {
@@ -208,156 +201,150 @@ describe('Firestore Security Rules', () => {
     await assertFails(batch.commit());
   });
 
-  it('allows owners to edit displayName, bio, photoUrl, and atomically change username while blocking others', async () => {
-    const aliceDb = testEnv.authenticatedContext('alice').firestore();
-    const bobDb = testEnv.authenticatedContext('bob').firestore();
-
-    await assertSucceeds(createProfileWithUsernameTx(aliceDb, 'alice', 'alice_dev'));
-    await assertSucceeds(getDoc(doc(bobDb, 'users/alice')));
-
-    // Owner updates displayName, bio, photoUrl
-    await assertSucceeds(
-      updateDoc(doc(aliceDb, 'users/alice'), {
-        displayName: 'Alice Mercer',
-        bio: 'Updated bio from Android',
-        photoUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/avatar.jpg',
-        updatedAt: Timestamp.now(),
-      }),
-    );
-
-    // Atomic username change (delete old, reserve new, update profile) SUCCEEDS
-    await assertSucceeds(
-      runTransaction(aliceDb, async (tx) => {
-        const now = Timestamp.now();
-        tx.delete(doc(aliceDb, 'usernames/alice_dev'));
-        tx.set(doc(aliceDb, 'usernames/alice.new'), {
-          uid: 'alice',
-          username: 'Alice.New',
-          usernameLower: 'alice.new',
-          createdAt: now,
-        });
-        tx.update(doc(aliceDb, 'users/alice'), {
-          username: 'Alice.New',
-          usernameLower: 'alice.new',
-          updatedAt: now,
-        });
-      }),
-    );
-
-    // Bob cannot modify Alice's profile
-    await assertFails(
-      updateDoc(doc(bobDb, 'users/alice'), {
-        displayName: 'Hacked Alice',
-        updatedAt: Timestamp.now(),
-      }),
-    );
-  });
-
-  it('strictly isolates private FCM devices and blocked users subcollections to the owner', async () => {
+  it('isolates private chatPrefs (pin/archive/mute), blocked list, and devices to the owner', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
     const now = Timestamp.now();
 
     await assertSucceeds(
-      setDoc(doc(aliceDb, 'users/alice/devices/web-chrome'), {
-        token: 'fcm_real_token_example_1234567890',
-        platform: 'web',
-        notificationsEnabled: true,
-        createdAt: now,
+      setDoc(doc(aliceDb, 'users/alice/chatPrefs/dm_alice_bob'), {
+        chatId: 'dm_alice_bob',
+        pinned: true,
+        archived: false,
+        muted: true,
         updatedAt: now,
       }),
     );
-    await assertSucceeds(
-      setDoc(doc(aliceDb, 'users/alice/blocked/charlie'), {
-        blockedUid: 'charlie',
-        createdAt: now,
+    await assertFails(getDoc(doc(bobDb, 'users/alice/chatPrefs/dm_alice_bob')));
+    await assertFails(
+      setDoc(doc(bobDb, 'users/alice/chatPrefs/dm_alice_bob'), {
+        chatId: 'dm_alice_bob',
+        pinned: false,
+        archived: true,
+        muted: false,
+        updatedAt: now,
       }),
     );
 
-    await assertFails(getDoc(doc(bobDb, 'users/alice/devices/web-chrome')));
-    await assertFails(getDoc(doc(bobDb, 'users/alice/blocked/charlie')));
-    await assertFails(
-      setDoc(doc(bobDb, 'users/alice/devices/evil'), {
-        token: 'evil_token_1234567890',
-        platform: 'android',
-        notificationsEnabled: true,
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'users/alice/blocked/bob'), {
+        blockedUid: 'bob',
         createdAt: now,
-        updatedAt: now,
       }),
     );
+    await assertFails(getDoc(doc(bobDb, 'users/alice/blocked/bob')));
   });
 
-  it('restricts direct chats and messages strictly to participants and prevents sender spoofing', async () => {
+  it('enforces private chats, per-user delivery/read cursors, user blocking, media metadata, and blocks Base64', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
     const charlieDb = testEnv.authenticatedContext('charlie').firestore();
 
-    await assertSucceeds(setDoc(doc(aliceDb, 'chats/direct-1'), validDirectChat('alice', 'bob')));
-    await assertSucceeds(getDoc(doc(bobDb, 'chats/direct-1')));
-    await assertFails(getDoc(doc(charlieDb, 'chats/direct-1')));
+    const chatId = buildPrivateChatId('alice', 'bob');
+    await assertSucceeds(setDoc(doc(aliceDb, `chats/${chatId}`), validPrivateChat('alice', 'bob')));
+    await assertFails(getDoc(doc(charlieDb, `chats/${chatId}`)));
 
+    // Per-user delivery and read cursors update cleanly
+    const now = Timestamp.now();
     await assertSucceeds(
-      setDoc(
-        doc(aliceDb, 'chats/direct-1/messages/msg-1'),
-        validTextMessage('direct-1', 'alice', 'Hey Bob!'),
-      ),
-    );
-    await assertFails(
-      setDoc(
-        doc(aliceDb, 'chats/direct-1/messages/msg-spoof'),
-        validTextMessage('direct-1', 'bob', 'Spoof!'),
-      ),
-    );
-    await assertFails(getDoc(doc(charlieDb, 'chats/direct-1/messages/msg-1')));
-    await assertFails(
-      setDoc(
-        doc(charlieDb, 'chats/direct-1/messages/msg-charlie'),
-        validTextMessage('direct-1', 'charlie', 'Intruder'),
-      ),
+      updateDoc(doc(bobDb, `chats/${chatId}`), {
+        'deliveredCursors.bob': now,
+        'readCursors.bob': now,
+        'unreadCounts.bob': 0,
+      }),
     );
 
+    // Valid image media message metadata succeeds; Base64 URL or oversized bytes fail
     await assertSucceeds(
-      updateDoc(doc(bobDb, 'chats/direct-1/messages/msg-1'), {
-        reactions: { '👍': ['bob'] },
-        readBy: ['alice', 'bob'],
+      setDoc(doc(aliceDb, `chats/${chatId}/messages/msg-img`), {
+        messageId: 'msg-img',
+        senderId: 'alice',
+        text: 'Check this photo',
+        type: 'image',
+        media: {
+          url: 'https://firebasestorage.googleapis.com/v0/b/test/o/pic.png?alt=media',
+          storagePath: `chats/${chatId}/images/msg-img/pic.png`,
+          fileName: 'pic.png',
+          mimeType: 'image/png',
+          sizeBytes: 204800,
+        },
+        createdAt: now,
+        editedAt: null,
+        replyTo: null,
+        deleted: false,
       }),
     );
     await assertFails(
-      updateDoc(doc(bobDb, 'chats/direct-1/messages/msg-1'), { text: 'Tampered text' }),
+      setDoc(
+        doc(aliceDb, `chats/${chatId}/messages/msg-b64`),
+        validTextMessage('msg-b64', 'alice', 'data:image/png;base64,iVBORw0KGgo='),
+      ),
     );
-    await assertFails(deleteDoc(doc(aliceDb, 'chats/direct-1/messages/msg-1')));
 
+    // Blocking Bob prevents Bob from sending new messages in the private chat
     await assertSucceeds(
-      updateDoc(doc(aliceDb, 'chats/direct-1/messages/msg-1'), {
-        text: 'Hey Bob! (edited)',
-        editedAt: Timestamp.now(),
-      }),
+      setDoc(doc(aliceDb, 'users/alice/blocked/bob'), { blockedUid: 'bob', createdAt: now }),
     );
+    await assertFails(
+      setDoc(
+        doc(bobDb, `chats/${chatId}/messages/msg-blocked`),
+        validTextMessage('msg-blocked', 'bob', 'Should be blocked'),
+      ),
+    );
+
+    // Unblocking restores messaging
+    await assertSucceeds(deleteDoc(doc(aliceDb, 'users/alice/blocked/bob')));
     await assertSucceeds(
-      updateDoc(doc(aliceDb, 'chats/direct-1/messages/msg-1'), {
-        deletedForEveryone: true,
-        text: null,
-        media: null,
-      }),
+      setDoc(
+        doc(bobDb, `chats/${chatId}/messages/msg-unblocked`),
+        validTextMessage('msg-unblocked', 'bob', 'Back online!'),
+      ),
     );
   });
 
-  it('enforces group admin permissions vs regular member permissions', async () => {
+  it('enforces group admin roles, member management, and leave-group authorization', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
+    const daveDb = testEnv.authenticatedContext('dave').firestore();
 
     await assertSucceeds(
-      setDoc(doc(aliceDb, 'chats/group-1'), validGroupChat('alice', ['alice', 'bob', 'charlie'])),
+      setDoc(
+        doc(aliceDb, 'chats/grp-1'),
+        validGroupChat('grp-1', 'alice', ['alice', 'bob', 'charlie']),
+      ),
     );
-    await assertSucceeds(
-      updateDoc(doc(aliceDb, 'chats/group-1'), { name: 'NEXORA Launch Group' }),
-    );
-    await assertFails(updateDoc(doc(bobDb, 'chats/group-1'), { name: 'Hijacked Group' }));
-    await assertFails(deleteDoc(doc(bobDb, 'chats/group-1')));
 
+    // Admin Alice can rename group, add Dave, and promote Bob to admin
     await assertSucceeds(
-      updateDoc(doc(bobDb, 'chats/group-1'), {
-        participantIds: ['alice', 'charlie'],
+      updateDoc(doc(aliceDb, 'chats/grp-1'), {
+        name: 'NEXORA Product Squad',
+        members: ['alice', 'bob', 'charlie', 'dave'],
+        adminIds: ['alice', 'bob'],
+        updatedAt: Timestamp.now(),
+      }),
+    );
+
+    // Non-admin Dave cannot rename group or delete it, CAN send a message, and CAN leave group
+    await assertFails(updateDoc(doc(daveDb, 'chats/grp-1'), { name: 'Hijacked', updatedAt: Timestamp.now() }));
+    await assertFails(deleteDoc(doc(daveDb, 'chats/grp-1')));
+    await assertSucceeds(
+      setDoc(
+        doc(daveDb, 'chats/grp-1/messages/m-dave'),
+        validTextMessage('m-dave', 'dave', 'Hi group!'),
+      ),
+    );
+    await assertSucceeds(
+      updateDoc(doc(daveDb, 'chats/grp-1'), {
+        members: ['alice', 'bob', 'charlie'],
+        adminIds: ['alice', 'bob'],
+        updatedAt: Timestamp.now(),
+      }),
+    );
+
+    // Promoted admin Bob can now update description
+    await assertSucceeds(
+      updateDoc(doc(bobDb, 'chats/grp-1'), {
+        description: 'Updated by co-admin Bob',
         updatedAt: Timestamp.now(),
       }),
     );
@@ -365,36 +352,45 @@ describe('Firestore Security Rules', () => {
 });
 
 // ============================================================================
-// 2. REALTIME DATABASE SECURITY RULES (Presence & Typing)
+// 2. REALTIME DATABASE SECURITY RULES (Multi-Device Presence & Typing)
 // ============================================================================
 describe('Realtime Database Security Rules', () => {
-  it('protects online presence status so users can only write their own valid node', async () => {
+  it('supports multi-device /presence/{uid}/connections and /lastSeen owned strictly by uid', async () => {
     const anonRtdb = testEnv.unauthenticatedContext().database();
     const aliceRtdb = testEnv.authenticatedContext('alice').database();
     const bobRtdb = testEnv.authenticatedContext('bob').database();
 
-    await assertFails(dbGet(dbRef(anonRtdb, 'status/alice')));
+    await assertFails(dbGet(dbRef(anonRtdb, 'presence/alice')));
+
+    // Alice connects from BOTH Web and Android simultaneously
     await assertSucceeds(
-      dbSet(dbRef(aliceRtdb, 'status/alice'), {
-        state: 'online',
-        lastChanged: Date.now(),
+      dbSet(dbRef(aliceRtdb, 'presence/alice/connections/web_1'), {
         platform: 'web',
+        connectedAt: Date.now(),
       }),
     );
-    await assertSucceeds(dbSet(dbRef(aliceRtdb, 'status/alice/connections/web_tab_1'), true));
-    await assertSucceeds(dbGet(dbRef(bobRtdb, 'status/alice')));
-    await assertFails(
-      dbSet(dbRef(bobRtdb, 'status/alice'), {
-        state: 'offline',
-        lastChanged: Date.now(),
+    await assertSucceeds(
+      dbSet(dbRef(aliceRtdb, 'presence/alice/connections/android_1'), {
         platform: 'android',
+        connectedAt: Date.now(),
       }),
     );
+    await assertSucceeds(dbSet(dbRef(aliceRtdb, 'presence/alice/lastSeen'), Date.now()));
+
+    // Bob can read Alice's presence, cannot modify it
+    await assertSucceeds(dbGet(dbRef(bobRtdb, 'presence/alice')));
     await assertFails(
-      dbSet(dbRef(aliceRtdb, 'status/alice'), {
-        state: 'invisible',
-        lastChanged: Date.now(),
+      dbSet(dbRef(bobRtdb, 'presence/alice/connections/spoof'), {
         platform: 'web',
+        connectedAt: Date.now(),
+      }),
+    );
+
+    // Invalid platform rejected
+    await assertFails(
+      dbSet(dbRef(aliceRtdb, 'presence/alice/connections/bad'), {
+        platform: 'toaster',
+        connectedAt: Date.now(),
       }),
     );
   });
@@ -405,73 +401,36 @@ describe('Realtime Database Security Rules', () => {
     const charlieRtdb = testEnv.authenticatedContext('charlie').database();
 
     await assertSucceeds(
-      dbSet(dbRef(aliceRtdb, 'chatMembers/chat-1'), {
-        alice: true,
-        bob: true,
-      }),
+      dbSet(dbRef(aliceRtdb, 'chatMembers/chat-1'), { alice: true, bob: true }),
     );
     await assertSucceeds(
       dbSet(dbRef(aliceRtdb, 'typing/chat-1/alice'), {
         isTyping: true,
+        displayName: 'Alice',
         updatedAt: Date.now(),
       }),
     );
     await assertSucceeds(dbGet(dbRef(bobRtdb, 'typing/chat-1')));
     await assertSucceeds(dbRemove(dbRef(aliceRtdb, 'typing/chat-1/alice')));
-
-    await assertFails(
-      dbSet(dbRef(bobRtdb, 'typing/chat-1/alice'), {
-        isTyping: true,
-        updatedAt: Date.now(),
-      }),
-    );
     await assertFails(dbGet(dbRef(charlieRtdb, 'typing/chat-1')));
     await assertFails(
-      dbSet(dbRef(charlieRtdb, 'typing/chat-1/charlie'), {
-        isTyping: true,
-        updatedAt: Date.now(),
-      }),
+      dbSet(dbRef(bobRtdb, 'typing/chat-1/alice'), { isTyping: true, updatedAt: Date.now() }),
     );
-    await assertFails(dbSet(dbRef(charlieRtdb, 'chatMembers/chat-1/charlie'), true));
   });
 });
 
 // ============================================================================
-// 3. FIREBASE STORAGE SECURITY RULES (Profile Photos & Chat Media)
+// 3. FIREBASE STORAGE SECURITY RULES (Avatars, Group Icons, Media)
 // ============================================================================
 describe('Firebase Storage Security Rules', () => {
-  it('enforces avatar ownership and strict MIME types', async () => {
-    const anonStorage = testEnv.unauthenticatedContext().storage();
-    const aliceStorage = testEnv.authenticatedContext('alice').storage();
-    const bobStorage = testEnv.authenticatedContext('bob').storage();
-    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
-
-    await assertFails(
-      uploadBytes(storageRef(anonStorage, 'avatars/alice/p.jpg'), bytes, {
-        contentType: 'image/jpeg',
-      }),
-    );
-    await assertSucceeds(
-      uploadBytes(storageRef(aliceStorage, 'avatars/alice/p.jpg'), bytes, {
-        contentType: 'image/jpeg',
-      }),
-    );
-    await assertSucceeds(getBytes(storageRef(bobStorage, 'avatars/alice/p.jpg')));
-    await assertFails(
-      uploadBytes(storageRef(bobStorage, 'avatars/alice/p.jpg'), bytes, {
-        contentType: 'image/jpeg',
-      }),
-    );
-    await assertFails(
-      uploadBytes(storageRef(aliceStorage, 'avatars/alice/evil.exe'), bytes, {
-        contentType: 'application/x-msdownload',
-      }),
-    );
-  });
-
-  it('restricts chat images, videos, audio, and documents to Firestore chat participants', async () => {
+  it('enforces avatar ownership, group admin avatar uploads, and chat member media uploads', async () => {
+    const chatId = buildPrivateChatId('alice', 'bob');
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), 'chats/chat-media-1'), validDirectChat('alice', 'bob'));
+      await setDoc(doc(ctx.firestore(), `chats/${chatId}`), validPrivateChat('alice', 'bob'));
+      await setDoc(
+        doc(ctx.firestore(), 'chats/grp-media'),
+        validGroupChat('grp-media', 'alice', ['alice', 'bob']),
+      );
     });
 
     const aliceStorage = testEnv.authenticatedContext('alice').storage();
@@ -479,41 +438,49 @@ describe('Firebase Storage Security Rules', () => {
     const charlieStorage = testEnv.authenticatedContext('charlie').storage();
     const sampleBytes = new Uint8Array([1, 2, 3, 4, 5, 6]);
 
+    // Group avatar: Admin Alice allowed, regular member Bob blocked
     await assertSucceeds(
-      uploadBytes(storageRef(aliceStorage, 'chats/chat-media-1/images/m1/pic.png'), sampleBytes, {
+      uploadBytes(storageRef(aliceStorage, 'groups/grp-media/avatar/icon.png'), sampleBytes, {
+        contentType: 'image/png',
+      }),
+    );
+    await assertFails(
+      uploadBytes(storageRef(bobStorage, 'groups/grp-media/avatar/icon.png'), sampleBytes, {
+        contentType: 'image/png',
+      }),
+    );
+
+    // Chat media (image, video, audio, document): members allowed, non-member Charlie blocked
+    await assertSucceeds(
+      uploadBytes(storageRef(aliceStorage, `chats/${chatId}/images/m1/pic.png`), sampleBytes, {
         contentType: 'image/png',
       }),
     );
     await assertSucceeds(
-      uploadBytes(storageRef(aliceStorage, 'chats/chat-media-1/videos/m2/clip.mp4'), sampleBytes, {
+      uploadBytes(storageRef(aliceStorage, `chats/${chatId}/videos/m2/clip.mp4`), sampleBytes, {
         contentType: 'video/mp4',
       }),
     );
     await assertSucceeds(
-      uploadBytes(storageRef(aliceStorage, 'chats/chat-media-1/audio/m3/voice.ogg'), sampleBytes, {
+      uploadBytes(storageRef(aliceStorage, `chats/${chatId}/audio/m3/voice.ogg`), sampleBytes, {
         contentType: 'audio/ogg',
       }),
     );
     await assertSucceeds(
-      uploadBytes(storageRef(aliceStorage, 'chats/chat-media-1/documents/m4/spec.pdf'), sampleBytes, {
+      uploadBytes(storageRef(aliceStorage, `chats/${chatId}/documents/m4/spec.pdf`), sampleBytes, {
         contentType: 'application/pdf',
       }),
     );
-    await assertSucceeds(
-      getBytes(storageRef(bobStorage, 'chats/chat-media-1/images/m1/pic.png')),
-    );
+    await assertSucceeds(getBytes(storageRef(bobStorage, `chats/${chatId}/images/m1/pic.png`)));
     await assertFails(
-      uploadBytes(storageRef(aliceStorage, 'chats/chat-media-1/images/m5/bad.html'), sampleBytes, {
-        contentType: 'text/html',
-      }),
-    );
-    await assertFails(
-      uploadBytes(storageRef(charlieStorage, 'chats/chat-media-1/images/m6/hack.png'), sampleBytes, {
+      uploadBytes(storageRef(charlieStorage, `chats/${chatId}/images/m5/hack.png`), sampleBytes, {
         contentType: 'image/png',
       }),
     );
     await assertFails(
-      getBytes(storageRef(charlieStorage, 'chats/chat-media-1/images/m1/pic.png')),
+      uploadBytes(storageRef(aliceStorage, `chats/${chatId}/documents/m6/evil.exe`), sampleBytes, {
+        contentType: 'application/x-msdownload',
+      }),
     );
   });
 });

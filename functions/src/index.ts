@@ -10,9 +10,9 @@ const messaging = admin.messaging();
 const rtdb = admin.database();
 
 interface ChatData {
-  type: 'direct' | 'group';
+  type: 'private' | 'group';
   name?: string | null;
-  participantIds: string[];
+  members: string[];
 }
 
 interface MessageData {
@@ -83,7 +83,7 @@ export const onMessageCreated = onDocumentCreated(
     }
 
     const chat = chatSnap.data() as ChatData;
-    const recipients = (chat.participantIds ?? []).filter((uid) => uid !== message.senderId);
+    const recipients = (chat.members ?? []).filter((uid) => uid !== message.senderId);
     if (recipients.length === 0) return;
 
     const senderSnap = await firestore.doc(`users/${message.senderId}`).get();

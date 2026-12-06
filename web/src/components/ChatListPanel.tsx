@@ -1,21 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Sun, Moon } from 'lucide-react';
+import { MessageSquarePlus, Plus, Search, Sun, Moon } from 'lucide-react';
 import { Avatar, Badge, Button, Input } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
-import type { PreviewChat } from '../data/uiPreviewData';
+import { formatChatListTime } from '../firebase/formatTime';
+import type { ChatDocument, UserProfile } from '../firebase/types';
 
-type FilterTab = 'all' | 'unread' | 'groups';
+type FilterTab = 'all' | 'unread';
 
 interface ChatListPanelProps {
-  chats: PreviewChat[];
+  currentUid: string;
+  chats: ChatDocument[];
+  peersByUid: Record<string, UserProfile>;
   selectedChatId: string | null;
+  loading: boolean;
   onSelectChat: (chatId: string) => void;
   onNewChatClick: () => void;
 }
 
 export const ChatListPanel: React.FC<ChatListPanelProps> = ({
+  currentUid,
   chats,
+  peersByUid,
   selectedChatId,
+  loading,
   onSelectChat,
   onNewChatClick,
 }) => {
@@ -26,20 +33,24 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
   const filteredChats = useMemo(() => {
     const q = query.trim().toLowerCase();
     return chats.filter((chat) => {
-      if (filter === 'unread' && chat.unread === 0) return false;
-      if (filter === 'groups' && chat.type !== 'group') return false;
+      const unread = chat.unreadCounts?.[currentUid] ?? 0;
+      if (filter === 'unread' && unread === 0) return false;
       if (!q) return true;
+
+      const peerUid = chat.members.find((m) => m !== currentUid) ?? '';
+      const peer = peersByUid[peerUid];
+      const title = (chat.name || peer?.displayName || peerUid).toLowerCase();
+      const username = (peer?.usernameLower || '').toLowerCase();
       return (
-        chat.name.toLowerCase().includes(q) ||
-        chat.lastMessage.toLowerCase().includes(q) ||
-        chat.handle.toLowerCase().includes(q)
+        title.includes(q) ||
+        username.includes(q) ||
+        (chat.lastMessage || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, filter, query]);
+  }, [chats, currentUid, filter, peersByUid, query]);
 
   return (
     <section className="nx-chatlist-panel" aria-label="Conversations">
-      {/* Header */}
       <div
         style={{
           padding: '20px 16px 12px',
@@ -49,20 +60,17 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1
-              style={{
-                margin: 0,
-                fontFamily: 'var(--nx-font-display)',
-                fontSize: 22,
-                fontWeight: 700,
-                color: 'var(--nx-text-primary)',
-              }}
-            >
-              Messages
-            </h1>
-            <Badge variant="subtle">Preview</Badge>
-          </div>
+          <h1
+            style={{
+              margin: 0,
+              fontFamily: 'var(--nx-font-display)',
+              fontSize: 22,
+              fontWeight: 700,
+              color: 'var(--nx-text-primary)',
+            }}
+          >
+            Messages
+          </h1>
           <button
             type="button"
             className="nx-icon-btn"
@@ -83,9 +91,8 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           leadingIcon={<Search size={16} />}
         />
 
-        {/* Filter Chips */}
         <div style={{ display: 'flex', gap: 6 }}>
-          {(['all', 'unread', 'groups'] as FilterTab[]).map((tab) => {
+          {(['all', 'unread'] as FilterTab[]).map((tab) => {
             const active = filter === tab;
             return (
               <button
@@ -112,34 +119,60 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Chat List */}
       <div className="nx-chatlist-scroll">
-        {filteredChats.length === 0 ? (
+        {loading ? (
+          <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--nx-text-secondary)' }}>
+            Loading conversations...
+          </div>
+        ) : filteredChats.length === 0 ? (
           <div
             style={{
-              padding: '40px 16px',
+              padding: '36px 18px',
               textAlign: 'center',
               color: 'var(--nx-text-secondary)',
-              fontSize: 13,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
             }}
           >
-            No conversations match &ldquo;{query}&rdquo;.
+            <MessageSquarePlus size={26} style={{ color: 'var(--nx-text-muted)' }} />
+            <div style={{ fontWeight: 600, color: 'var(--nx-text-primary)', fontSize: 14 }}>
+              {query.trim() ? 'No matching conversations' : 'No conversations yet'}
+            </div>
+            <div style={{ fontSize: 12.5 }}>
+              {query.trim()
+                ? `Nothing matched "${query}".`
+                : 'Search for a username in Contacts to start a real-time chat.'}
+            </div>
           </div>
         ) : (
           filteredChats.map((chat) => {
-            const isSelected = chat.id === selectedChatId;
+            const isSelected = chat.chatId === selectedChatId;
+            const peerUid = chat.members.find((m) => m !== currentUid) ?? '';
+            const peer = peersByUid[peerUid];
+            const title = chat.name || peer?.displayName || 'NEXORA User';
+            const unread = chat.unreadCounts?.[currentUid] ?? 0;
+            const lastText = chat.lastMessage
+              ? chat.lastMessageSenderId === currentUid
+                ? `You: ${chat.lastMessage}`
+                : chat.lastMessage
+              : 'No messages yet';
+            const timeLabel = formatChatListTime(chat.lastMessageAt ?? chat.updatedAt);
+
             return (
               <button
-                key={chat.id}
+                key={chat.chatId}
                 type="button"
                 className="nx-chat-row"
                 data-selected={isSelected}
-                onClick={() => onSelectChat(chat.id)}
+                onClick={() => onSelectChat(chat.chatId)}
               >
                 <Avatar
-                  name={chat.name}
+                  name={title}
+                  photoUrl={peer?.photoUrl}
                   size="md"
-                  online={chat.online}
+                  online={Boolean(peer?.isOnline)}
                   ringColor={isSelected ? 'var(--nx-brand-container)' : 'var(--nx-bg-panel)'}
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -161,17 +194,17 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      {chat.name}
+                      {title}
                     </span>
                     <span
                       style={{
                         fontSize: 11.5,
-                        color: chat.unread > 0 ? 'var(--nx-brand)' : 'var(--nx-text-muted)',
-                        fontWeight: chat.unread > 0 ? 600 : 400,
+                        color: unread > 0 ? 'var(--nx-brand)' : 'var(--nx-text-muted)',
+                        fontWeight: unread > 0 ? 600 : 400,
                         flexShrink: 0,
                       }}
                     >
-                      {chat.time}
+                      {timeLabel}
                     </span>
                   </div>
                   <div
@@ -186,16 +219,16 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
                     <span
                       style={{
                         fontSize: 12.5,
-                        color: chat.typing ? 'var(--nx-online)' : 'var(--nx-text-secondary)',
-                        fontWeight: chat.typing ? 500 : 400,
+                        color: unread > 0 ? 'var(--nx-text-primary)' : 'var(--nx-text-secondary)',
+                        fontWeight: unread > 0 ? 600 : 400,
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      {chat.typing ? 'Typing...' : chat.lastMessage}
+                      {lastText}
                     </span>
-                    {chat.unread > 0 && <Badge variant="brand">{chat.unread}</Badge>}
+                    {unread > 0 && <Badge variant="brand">{unread}</Badge>}
                   </div>
                 </div>
               </button>
@@ -204,7 +237,6 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
         )}
       </div>
 
-      {/* Bottom New Chat CTA (matching light reference layout) */}
       <div
         style={{
           padding: '12px 16px 16px',

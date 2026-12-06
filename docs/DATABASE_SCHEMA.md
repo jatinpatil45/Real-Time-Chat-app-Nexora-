@@ -79,75 +79,52 @@ Guarantees globally unique handles (`lowercase [a-z0-9_.]{3,30}`) using atomic F
 ```
 
 ### 2.5 `chats/{chatId}`
-Represents both **1:1 direct conversations** and **group chats**.
+Represents **1:1 private conversations** (and future group chats). Private chats use deterministic IDs (`dm_<sortedUidA>_<sortedUidB>`) created atomically inside a Firestore transaction to prevent duplicates.
 
 ```json
 {
-  "type": "'direct' | 'group'",
-  "participantIds": ["uidA", "uidB"],
-  "adminIds": ["uidA"],
-  "directKey": "uidA_uidB (sorted UIDs for direct chats, null for groups)",
-  "name": "string | null (max 100 chars; group name)",
-  "description": "string | null (max 500 chars; group description)",
-  "photoURL": "string | null",
-  "createdBy": "string (immutable)",
-  "createdAt": "Timestamp (immutable)",
-  "updatedAt": "Timestamp",
-  "lastMessage": {
-    "messageId": "string",
-    "text": "string (preview snippet)",
-    "type": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system'",
-    "senderId": "string",
-    "sentAt": "Timestamp"
-  },
+  "chatId": "dm_uidA_uidB",
+  "type": "'private' | 'group'",
+  "members": ["uidA", "uidB"],
+  "lastMessage": "string (latest preview snippet)",
+  "lastMessageType": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system' | null",
+  "lastMessageSenderId": "string | null",
+  "lastMessageAt": "Timestamp | null",
   "unreadCounts": {
     "uidA": 0,
     "uidB": 3
-  }
+  },
+  "createdBy": "string (immutable)",
+  "createdAt": "Timestamp (immutable)",
+  "updatedAt": "Timestamp"
 }
 ```
 
-> [!TIP]
-> Embedding `lastMessage` and `unreadCounts` directly on `chats/{chatId}` lets the inbox screen load all conversations with unread badges in a single Firestore query (`where('participantIds', 'array-contains', uid).orderBy('updatedAt', 'desc')`), preserving Spark free-tier read quotas (50,000 reads/day).
-
 ### 2.6 `chats/{chatId}/messages/{messageId}`
-Stores ordered chat messages inside a conversation.
+Stores ordered chat messages inside a conversation. Paginated via `orderBy('createdAt', 'desc').limit(25)` + `startAfter(cursor)`. Files are never stored as Base64 in Firestore (blocked by `firestore.rules`).
 
 ```json
 {
-  "chatId": "string (must equal parent chatId)",
+  "messageId": "string (matches document ID)",
   "senderId": "string (must equal auth.uid on create, immutable)",
+  "text": "string (1..4000 chars, empty string when soft-deleted)",
   "type": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system'",
-  "text": "string | null (max 4000 chars)",
-  "media": {
-    "url": "string",
-    "storagePath": "string",
-    "fileName": "string",
-    "mimeType": "string",
-    "sizeBytes": "number",
-    "width": "number (optional)",
-    "height": "number (optional)",
-    "durationMs": "number (optional)",
-    "thumbnailUrl": "string (optional)"
-  },
-  "replyToMessageId": "string | null",
-  "reactions": {
-    "👍": ["uidA", "uidB"]
-  },
-  "deliveredTo": ["uidA", "uidB"],
-  "readBy": ["uidA"],
+  "createdAt": "Timestamp (serverTimestamp, immutable)",
   "editedAt": "Timestamp | null",
-  "deletedForEveryone": "boolean",
-  "deletedFor": ["uidC"],
-  "createdAt": "Timestamp (immutable)"
+  "replyTo": {
+    "messageId": "string",
+    "senderId": "string",
+    "senderName": "string",
+    "text": "string (quoted snippet)"
+  },
+  "deleted": "boolean (soft-delete authorized for original sender only)"
 }
 ```
 
 ### 2.7 Composite Indexes (`firestore.indexes.json`)
-1. `chats`: `participantIds` (`ARRAY_CONTAINS`) + `updatedAt` (`DESCENDING`) — Inbox chat list ordered by recent activity.
-2. `chats`: `participantIds` (`ARRAY_CONTAINS`) + `type` (`ASCENDING`) + `updatedAt` (`DESCENDING`) — Filter direct vs. group tabs.
-3. `chats`: `directKey` (`ASCENDING`) + `type` (`ASCENDING`) — Fast lookup for existing 1:1 conversations.
-4. `messages` (collection): `type` (`ASCENDING`) + `createdAt` (`DESCENDING`) — Shared media / document gallery inside a chat.
+1. `chats`: `members` (`ARRAY_CONTAINS`) + `updatedAt` (`DESCENDING`) — Inbox chat list ordered by recent activity.
+2. `chats`: `members` (`ARRAY_CONTAINS`) + `type` (`ASCENDING`) + `updatedAt` (`DESCENDING`) — Filter private vs. group chats.
+3. `messages` (collection): `type` (`ASCENDING`) + `createdAt` (`DESCENDING`) — Shared media / document gallery inside a chat.
 
 ---
 

@@ -3,6 +3,7 @@ package com.nexora.messaging.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,24 +22,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,26 +51,51 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nexora.messaging.data.PreviewMessage
-import com.nexora.messaging.data.PreviewMessageKind
-import com.nexora.messaging.data.UiPreviewData
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nexora.messaging.chat.ChatMessage
+import com.nexora.messaging.chat.ChatTimeFormatter
+import com.nexora.messaging.chat.ConversationViewModel
+import com.nexora.messaging.chat.ReplyToData
 import com.nexora.messaging.ui.components.NexoraAvatar
-import com.nexora.messaging.ui.components.NexoraPhaseBanner
+import com.nexora.messaging.ui.components.NexoraStatusBanner
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 
 @Composable
 fun ConversationScreen(
     chatId: String,
-    onBack: () -> Unit
+    currentUid: String,
+    currentUserName: String,
+    onBack: () -> Unit,
+    conversationViewModel: ConversationViewModel = viewModel(key = "conv_$chatId")
 ) {
     val colors = NexoraThemeDefaults.colors
-    val chat = remember(chatId) { UiPreviewData.findChatById(chatId) }
+    val state by conversationViewModel.uiState.collectAsState()
+    val listState = rememberLazyListState()
+
     var draft by remember { mutableStateOf("") }
-    var composerNotice by remember { mutableStateOf<String?>(null) }
+    var replyingTo by remember { mutableStateOf<ReplyToData?>(null) }
+    var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
+
+    LaunchedEffect(chatId, currentUid) {
+        conversationViewModel.bind(chatId, currentUid)
+    }
+
+    val lastMsgId = state.messages.lastOrNull()?.messageId
+    LaunchedEffect(lastMsgId) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.size)
+        }
+    }
+
+    val peerName = state.chat?.name
+        ?: state.peer?.displayName?.ifBlank { null }
+        ?: "NEXORA User"
+    val peerHandle = state.peer?.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: ""
 
     Column(
         modifier = Modifier
@@ -75,7 +103,7 @@ fun ConversationScreen(
             .background(colors.bgCanvas)
             .imePadding()
     ) {
-        // Conversation Header
+        // Header
         Surface(color = colors.bgSidebar) {
             Column(modifier = Modifier.statusBarsPadding()) {
                 Row(
@@ -93,100 +121,136 @@ fun ConversationScreen(
                         )
                     }
                     NexoraAvatar(
-                        name = chat.name,
+                        name = peerName,
+                        photoUrl = state.peer?.photoUrl,
                         size = 40.dp,
-                        online = chat.online,
+                        online = false,
                         ringColor = colors.bgSidebar
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = chat.name,
+                            text = peerName,
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = chat.statusLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (chat.online) colors.online else colors.textSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = { composerNotice = "Voice calls are planned for a later phase." }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Call,
-                            contentDescription = "Voice Call",
-                            tint = colors.textSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = { composerNotice = "Video calls are planned for a later phase." }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Videocam,
-                            contentDescription = "Video Call",
-                            tint = colors.textSecondary
-                        )
+                        if (peerHandle.isNotBlank()) {
+                            Text(
+                                text = peerHandle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = colors.border)
             }
         }
 
-        // Scrollable Message Timeline
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.brandContainer
-                    ) {
-                        Text(
-                            text = "Today · Phase 1 UI Preview",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.brandPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
+        // Scrollable Message History with Pagination
+        if (state.isLoading) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = colors.brandPrimary)
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "pagination_header") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        when {
+                            state.hasMore -> {
+                                TextButton(
+                                    enabled = !state.isLoadingOlder,
+                                    onClick = { conversationViewModel.loadOlder() }
+                                ) {
+                                    Text(
+                                        text = if (state.isLoadingOlder) {
+                                            "Loading older messages..."
+                                        } else {
+                                            "Load older messages"
+                                        },
+                                        color = colors.brandPrimary
+                                    )
+                                }
+                            }
+                            state.messages.isNotEmpty() -> {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = colors.brandContainer
+                                ) {
+                                    Text(
+                                        text = "Beginning of conversation",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.brandPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = "Say hello to $peerName!",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(vertical = 28.dp)
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
-            items(chat.messages, key = { it.id }) { msg ->
-                MessageBubbleRow(message = msg)
-            }
-
-            if (chat.typing) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomEnd = 18.dp,
-                            bottomStart = 5.dp
-                        ),
-                        color = colors.bubbleIncoming
-                    ) {
-                        Text(
-                            text = "• • •",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        )
-                    }
+                items(state.messages, key = { it.messageId }) { msg ->
+                    val isMe = msg.senderId == currentUid
+                    val senderName = if (isMe) "You" else peerName
+                    MessageBubbleRow(
+                        message = msg,
+                        isMe = isMe,
+                        senderName = senderName,
+                        onReply = {
+                            if (!msg.deleted) {
+                                editingMsg = null
+                                replyingTo = ReplyToData(
+                                    messageId = msg.messageId,
+                                    senderId = msg.senderId,
+                                    senderName = if (isMe) currentUserName else peerName,
+                                    text = msg.text.take(140)
+                                )
+                            }
+                        },
+                        onEdit = {
+                            if (!msg.deleted && isMe) {
+                                replyingTo = null
+                                editingMsg = msg
+                                draft = msg.text
+                            }
+                        },
+                        onDelete = {
+                            if (!msg.deleted && isMe) {
+                                conversationViewModel.deleteMessage(msg.messageId)
+                                if (editingMsg?.messageId == msg.messageId) {
+                                    editingMsg = null
+                                    draft = ""
+                                }
+                            }
+                        }
+                    )
                 }
             }
         }
 
-        // Composer + Honest Phase 1 Banner
+        // Composer Area
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -195,8 +259,83 @@ fun ConversationScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (composerNotice != null) {
-                NexoraPhaseBanner(message = composerNotice!!)
+            if (state.errorMessage != null) {
+                NexoraStatusBanner(message = state.errorMessage!!, isError = true)
+            }
+
+            if (replyingTo != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgPanel,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Replying to ${replyingTo!!.senderName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.brandPrimary
+                            )
+                            Text(
+                                text = replyingTo!!.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { replyingTo = null },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Cancel reply",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (editingMsg != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.brandContainer,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Editing message",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.brandPrimary
+                        )
+                        IconButton(
+                            onClick = {
+                                editingMsg = null
+                                draft = ""
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Cancel edit",
+                                tint = colors.brandPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
@@ -205,31 +344,17 @@ fun ConversationScreen(
                     .clip(RoundedCornerShape(999.dp))
                     .background(colors.bgPanel)
                     .border(1.dp, colors.border, RoundedCornerShape(999.dp))
-                    .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = {
-                        composerNotice = "Media & document uploads connect in Phase 2."
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AttachFile,
-                        contentDescription = "Attach media",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 6.dp)
+                        .padding(end = 8.dp)
                 ) {
                     if (draft.isEmpty()) {
                         Text(
-                            text = "Type a message... (UI preview)",
+                            text = if (editingMsg != null) "Edit your message..." else "Type a message...",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -244,19 +369,40 @@ fun ConversationScreen(
                     )
                 }
 
+                val canSubmit = !state.isSending && draft.trim().isNotEmpty()
                 Surface(
                     onClick = {
-                        composerNotice =
-                            "Phase 1 UI Preview only — messages are not sent yet. Live Cloud Firestore messaging connects in Phase 2."
+                        if (!canSubmit) return@Surface
+                        if (editingMsg != null) {
+                            conversationViewModel.editMessage(
+                                messageId = editingMsg!!.messageId,
+                                newText = draft,
+                                onDone = {
+                                    editingMsg = null
+                                    draft = ""
+                                }
+                            )
+                        } else {
+                            conversationViewModel.sendMessage(
+                                currentUid = currentUid,
+                                text = draft,
+                                replyTo = replyingTo,
+                                onSent = {
+                                    draft = ""
+                                    replyingTo = null
+                                }
+                            )
+                        }
                     },
+                    enabled = canSubmit,
                     shape = CircleShape,
-                    color = colors.brandPrimary,
+                    color = if (canSubmit) colors.brandPrimary else colors.brandPrimary.copy(alpha = 0.45f),
                     modifier = Modifier.size(38.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send preview",
+                            imageVector = if (editingMsg != null) Icons.Outlined.Check else Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = if (editingMsg != null) "Save edit" else "Send message",
                             tint = colors.onBrand,
                             modifier = Modifier.size(18.dp)
                         )
@@ -268,10 +414,17 @@ fun ConversationScreen(
 }
 
 @Composable
-private fun MessageBubbleRow(message: PreviewMessage) {
+private fun MessageBubbleRow(
+    message: ChatMessage,
+    isMe: Boolean,
+    senderName: String,
+    onReply: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
     val colors = NexoraThemeDefaults.colors
-    val alignment = if (message.fromMe) Alignment.End else Alignment.Start
-    val bubbleShape = if (message.fromMe) {
+    val alignment = if (isMe) Alignment.End else Alignment.Start
+    val bubbleShape = if (isMe) {
         RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp)
     } else {
         RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 5.dp, bottomEnd = 18.dp)
@@ -282,93 +435,101 @@ private fun MessageBubbleRow(message: PreviewMessage) {
         horizontalAlignment = alignment,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!message.fromMe && message.senderName != null) {
-            Text(
-                text = message.senderName,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.brandPrimary,
-                modifier = Modifier.padding(start = 6.dp)
-            )
-        }
+        Text(
+            text = senderName,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isMe) colors.textMuted else colors.brandPrimary,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
 
-        if (message.kind == PreviewMessageKind.VOICE) {
-            Surface(
-                shape = bubbleShape,
-                color = colors.bubbleIncoming,
-                border = BorderStroke(1.dp, colors.border)
+        Surface(
+            shape = bubbleShape,
+            color = when {
+                message.deleted -> colors.bgElevated
+                isMe -> colors.bubbleOutgoing
+                else -> colors.bubbleIncoming
+            },
+            border = if (message.deleted) BorderStroke(1.dp, colors.border) else null,
+            modifier = Modifier.widthIn(max = 296.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(colors.brandPrimary),
-                        contentAlignment = Alignment.Center
+                if (message.replyTo != null && !message.deleted) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isMe) Color.Black.copy(alpha = 0.16f) else colors.bgElevated
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
-                            contentDescription = "Voice preview",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        listOf(10, 18, 24, 14, 22, 16, 26, 14, 18, 12).forEachIndexed { idx, h ->
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(h.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (idx < 4) colors.brandPrimary else colors.textMuted)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = message.replyTo.senderName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isMe) Color.White else colors.brandPrimary
+                            )
+                            Text(
+                                text = message.replyTo.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isMe) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                }
+
+                if (message.deleted) {
                     Text(
-                        text = message.voiceDuration ?: "0:30",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
+                        text = "This message was deleted",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                        color = colors.textMuted
+                    )
+                } else {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isMe) colors.bubbleOutgoingText else colors.bubbleIncomingText
                     )
                 }
-            }
-        } else {
-            Surface(
-                shape = bubbleShape,
-                color = if (message.fromMe) colors.bubbleOutgoing else colors.bubbleIncoming,
-                modifier = Modifier.widthIn(max = 290.dp)
-            ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (message.fromMe) colors.bubbleOutgoingText else colors.bubbleIncomingText,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
             }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(horizontal = 4.dp)
         ) {
+            val timeStr = ChatTimeFormatter.formatMessageTime(message.createdAtMillis)
+            val editedSuffix = if (message.editedAtMillis != null && !message.deleted) " · edited" else ""
             Text(
-                text = message.time,
+                text = "$timeStr$editedSuffix",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                 color = colors.textMuted
             )
-            if (message.fromMe && message.read) {
-                Icon(
-                    imageVector = Icons.Outlined.DoneAll,
-                    contentDescription = "Read",
-                    tint = colors.brandPrimary,
-                    modifier = Modifier.size(14.dp)
+
+            if (!message.deleted) {
+                Text(
+                    text = "Reply",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    modifier = Modifier.clickable(onClick = onReply)
                 )
+                if (isMe) {
+                    Text(
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.clickable(onClick = onEdit)
+                    )
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.danger,
+                        modifier = Modifier.clickable(onClick = onDelete)
+                    )
+                }
             }
         }
     }

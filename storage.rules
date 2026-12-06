@@ -12,7 +12,7 @@ service firebase.storage {
 
     function isChatParticipant(chatId) {
       return isSignedIn()
-        && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.participantIds;
+        && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.members;
     }
 
     function isChatAdmin(chatId) {
