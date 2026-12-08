@@ -1,37 +1,39 @@
-# NEXORA — Firebase Database & Storage Schema
+# NEXORA — Canonical Database & Storage Schema
 
-This document defines the canonical backend data architecture for the **NEXORA** messaging application across **Cloud Firestore**, **Firebase Realtime Database (RTDB)**, **Firebase Storage**, and **Firebase Cloud Messaging (FCM)** — all unified inside a single Firebase project (`nexora-messaging-app`).
+This document defines the unified data model shared by **React Web**, **Native Android**, and **Cloud Functions v2** inside Firebase project `nexora-messaging-app`.
 
 ---
 
-## 1. Service Responsibility Split
+## 1. Service Responsibility Matrix
 
-| Service | Plan Status | Purpose in NEXORA |
+| Service | Plan Status | Data Owned |
 | :--- | :--- | :--- |
-| **Firebase Authentication** | Free (Spark) | Unified user identity (`uid`) across React Web and Native Android (Email/Password, Google Sign-In) |
-| **Cloud Firestore** (`asia-south1`) | Free (Spark) | Persistent structured data: user profiles, unique usernames, chats/groups, messages, reactions, read receipts, device FCM tokens, block lists |
-| **Firebase Realtime Database** (`asia-southeast1`) | Free (Spark) | Ultra-low-latency ephemeral state using `onDisconnect()`: live online/offline presence (multi-device) and real-time typing indicators |
-| **Firebase Cloud Messaging (FCM)** | Free (Spark) | Push notifications for Web (service worker + VAPID key) and Native Android (`FirebaseMessagingService`) |
-| **Firebase Storage** | Local Emulator (Free) / Cloud requires Blaze | Media binary storage (avatars, images, videos, voice notes/audio, documents). Security rules & Emulator Suite are configured; cloud provisioning is intentionally paused to remain on the free Spark plan |
-| **Cloud Functions (v2)** | Local Emulator (Free) / Cloud requires Blaze | Event-driven server triggers (push notifications on new message, presence mirror to Firestore, unread counter hygiene). Built and tested locally in Emulator Suite; not deployed to cloud on Spark |
+| **Firebase Authentication** | Free (Spark) | Unified user identity (`uid`), Email/Password credentials, verification state |
+| **Cloud Firestore** (`asia-south1`) | Free (Spark) | `users`, `devices`, `blocked`, `chatPrefs`, `usernames`, `chats` (with O(1) cursors), `messages` |
+| **Realtime Database** (`asia-southeast1`) | Free (Spark) | Multi-device `/presence/{uid}` with `onDisconnect()`, `/chatMembers/{chatId}`, `/typing/{chatId}/{uid}` |
+| **Firebase Storage** | Local Emulator / Blaze Cloud | User avatars, group icons, immutable chat images/videos/audio/documents |
+| **Firebase Cloud Messaging** | Free (Spark) | Web Push & Android push notification payloads |
 
 ---
 
 ## 2. Cloud Firestore Schema
 
+All collections below enforce strict `.keys().hasOnly(...)` field allow-lists in [firestore.rules](../firestore.rules).
+
 ### 2.1 `users/{userId}`
-Stores profile information for each authenticated user. Document ID **must equal** `request.auth.uid`. Passwords are **never** stored in Firestore (explicitly rejected by `firestore.rules`).
+Document ID must match `request.auth.uid`. Passwords, roles, and arbitrary extra keys are strictly rejected. `email` must match `request.auth.token.email` on creation and is immutable on update.
 
 ```json
 {
   "uid": "string (immutable, matches auth.uid)",
-  "username": "string (3..30 chars, [A-Za-z0-9_.])",
-  "usernameLower": "string (lowercase username, matches usernames/{usernameLower})",
+  "username": "string (3..30 chars, ^[A-Za-z0-9_.]{3,30}$)",
+  "usernameLower": "string (lowercase username, reserved atomically in usernames/{usernameLower})",
   "displayName": "string (1..80 chars)",
-  "email": "string",
-  "photoUrl": "string | null",
+  "email": "string (immutable after create)",
+  "photoUrl": "string (https?:// URL) | null",
   "bio": "string (0..250 chars)",
-  "isOnline": "boolean (optional)",
+  "phoneNumber": "string (optional, <= 30 chars) | null",
+  "isOnline": "boolean (optional, mirrored from RTDB /presence)",
   "settings": {
     "readReceipts": "boolean",
     "lastSeenVisibility": "'everyone' | 'contacts' | 'nobody'",
@@ -43,56 +45,58 @@ Stores profile information for each authenticated user. Document ID **must equal
 }
 ```
 
-### 2.2 `users/{userId}/devices/{deviceId}` *(Private Subcollection)*
-Stores per-device FCM tokens for React Web browsers and Native Android installations. **Only readable and writable by `userId`.**
+### 2.2 `users/{userId}/devices/{deviceId}` *(Private — Owner Only)*
+Stores multi-device FCM registration tokens (one document per Web browser profile or Android installation).
 
 ```json
 {
-  "token": "string (FCM registration token)",
+  "token": "string (10..4096 chars, FCM registration token)",
   "platform": "'web' | 'android'",
-  "deviceName": "string (optional)",
-  "appVersion": "string (optional)",
+  "deviceName": "string (optional, <= 140 chars)",
+  "appVersion": "string (optional, <= 40 chars)",
   "notificationsEnabled": "boolean",
   "createdAt": "Timestamp",
   "updatedAt": "Timestamp"
 }
 ```
 
-### 2.3 `users/{userId}/blocked/{blockedUserId}` *(Private Subcollection)*
-Tracks users blocked by `userId`. **Only readable and writable by `userId`.** Enforced by `firestore.rules` so neither side can create new messages in a blocked 1:1 private conversation.
+### 2.3 `users/{userId}/blocked/{blockedUserId}` *(Private — Owner Only)*
+Tracks blocked users. Enforced server-side by `firestore.rules` (blocks new 1:1 messages in either direction) and `onMessageCreated` (suppresses push notifications).
 
 ```json
 {
-  "blockedUid": "string (must equal document ID)",
+  "blockedUid": "string (must equal document ID, cannot equal userId)",
   "createdAt": "Timestamp"
 }
 ```
 
-### 2.3b `users/{userId}/chatPrefs/{chatId}` *(Private Subcollection)*
-Stores per-user conversation preferences synchronized across Web and Android without mutating shared chat documents. **Only readable and writable by `userId`.**
+### 2.4 `users/{userId}/chatPrefs/{chatId}` *(Private — Owner Only)*
+Per-user conversation preferences synchronized live across Web and Android without mutating shared `chats/{chatId}` documents.
 
 ```json
 {
   "chatId": "string (must equal document ID)",
   "pinned": "boolean",
   "archived": "boolean",
-  "muted": "boolean",
+  "muted": "boolean (also respected by FCM Cloud Function onMessageCreated)",
   "updatedAt": "Timestamp"
 }
 ```
 
-### 2.4 `usernames/{username}`
-Guarantees globally unique handles (`lowercase [a-z0-9_.]{3,30}`) using atomic Firestore transactions.
+### 2.5 `usernames/{usernameLower}`
+Guarantees globally unique case-insensitive handles via atomic Firestore transactions (or `reserveUsernameSecure` callable). Updates are forbidden (`allow update: if false`); swaps delete the old doc and create the new doc atomically.
 
 ```json
 {
   "uid": "string (owner auth.uid)",
+  "username": "string (display casing)",
+  "usernameLower": "string (matches document ID)",
   "createdAt": "Timestamp"
 }
 ```
 
-### 2.5 `chats/{chatId}`
-Represents **1:1 private conversations** (`dm_<sortedUidA>_<sortedUidB>`) and **group chats** (`grp_<autoId>`). Uses efficient O(1) per-user `deliveredCursors` and `readCursors` maps instead of updating every historical message document.
+### 2.6 `chats/{chatId}`
+Represents **1:1 private conversations** (deterministic ID `dm_<minUid>_<maxUid>`) and **group conversations** (`grp_<autoId>`). Uses O(1) per-user `deliveredCursors` and `readCursors` maps (enforced by `onlyOwnCursorUpdated` in `firestore.rules` so users cannot spoof another user's receipts).
 
 ```json
 {
@@ -100,16 +104,16 @@ Represents **1:1 private conversations** (`dm_<sortedUidA>_<sortedUidB>`) and **
   "type": "'private' | 'group'",
   "members": ["uidA", "uidB"],
   "adminIds": ["uidA"],
-  "name": "string | null (required for groups)",
-  "description": "string (optional for groups, <= 500 chars)",
-  "photoUrl": "string | null (group avatar URL in Firebase Storage)",
-  "lastMessage": "string (latest preview snippet)",
+  "name": "string (1..100 chars for groups) | null",
+  "description": "string (<= 500 chars) | null",
+  "photoUrl": "string (https?:// URL) | null",
+  "lastMessage": "string (<= 500 chars, no Base64)",
   "lastMessageType": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system' | null",
   "lastMessageSenderId": "string | null",
   "lastMessageAt": "Timestamp | null",
   "unreadCounts": {
     "uidA": 0,
-    "uidB": 3
+    "uidB": 2
   },
   "deliveredCursors": {
     "uidA": "Timestamp",
@@ -125,54 +129,54 @@ Represents **1:1 private conversations** (`dm_<sortedUidA>_<sortedUidB>`) and **
 }
 ```
 
-### 2.6 `chats/{chatId}/messages/{messageId}`
-Stores ordered chat messages inside a conversation. Paginated via `orderBy('createdAt', 'desc').limit(25)` + `startAfter(cursor)`. Files are uploaded to Firebase Storage and **never** stored as Base64 in Firestore (blocked by `firestore.rules`); Firestore stores only `media` metadata and download URLs.
+### 2.7 `chats/{chatId}/messages/{messageId}`
+Paginated via `orderBy('createdAt', 'desc').limit(25)` + `startAfter(cursor)`. Hard deletes are forbidden on clients (`allow delete: if false`); clients cannot create `'system'` messages (Admin SDK only); Base64 payloads are rejected; `media.storagePath` must match `^chats/{chatId}/(images|videos|audio|documents)/{messageId}/.+`.
 
 ```json
 {
-  "messageId": "string (matches document ID)",
-  "senderId": "string (must equal auth.uid on create, immutable)",
-  "text": "string (0..4000 chars; required non-empty for text messages, optional caption for media)",
+  "messageId": "string (matches document ID, immutable)",
+  "senderId": "string (matches auth.uid on create, immutable)",
+  "text": "string (1..4000 chars for text; 0..4000 caption for media; '' when soft-deleted)",
   "type": "'text' | 'image' | 'video' | 'audio' | 'document' | 'system'",
   "media": {
-    "url": "string (Firebase Storage download URL)",
+    "url": "string (https?:// Firebase Storage download URL)",
     "storagePath": "string (chats/{chatId}/{folder}/{messageId}/{fileName})",
-    "fileName": "string",
+    "fileName": "string (<= 255 chars)",
     "mimeType": "string",
-    "sizeBytes": "number"
+    "sizeBytes": "number (within per-type cap)"
   },
   "createdAt": "Timestamp (serverTimestamp, immutable)",
   "editedAt": "Timestamp | null",
   "replyTo": {
     "messageId": "string",
     "senderId": "string",
-    "senderName": "string",
-    "text": "string (quoted snippet)"
+    "senderName": "string (<= 80 chars)",
+    "text": "string (<= 500 chars)"
   },
-  "deleted": "boolean (soft-delete authorized for original sender only)"
+  "deleted": "boolean (soft-delete authorized for original sender or trusted admin callable)"
 }
 ```
 
-### 2.7 Composite Indexes (`firestore.indexes.json`)
-1. `chats`: `members` (`ARRAY_CONTAINS`) + `updatedAt` (`DESCENDING`) — Inbox chat list ordered by recent activity.
-2. `chats`: `members` (`ARRAY_CONTAINS`) + `type` (`ASCENDING`) + `updatedAt` (`DESCENDING`) — Filter private vs. group chats.
-3. `messages` (collection): `type` (`ASCENDING`) + `createdAt` (`DESCENDING`) — Shared media / document gallery inside a chat.
+### 2.8 Composite Indexes (`firestore.indexes.json`)
+1. `chats`: `members` (`ARRAY_CONTAINS`) + `updatedAt` (`DESCENDING`) — Inbox ordering.
+2. `chats`: `members` (`ARRAY_CONTAINS`) + `type` (`ASCENDING`) + `updatedAt` (`DESCENDING`) — Group/private chat filtering.
+3. `messages` (subcollection): `type` (`ASCENDING`) + `createdAt` (`DESCENDING`) — Shared media gallery queries.
 
 ---
 
-## 3. Firebase Realtime Database Schema (Multi-Device Presence & Typing)
+## 3. Firebase Realtime Database Schema
 
-Realtime Database handles volatile, high-frequency signals with server-side `onDisconnect()` cleanup. A user is considered **online** if and only if `/presence/{userId}/connections` contains at least one active device connection.
+Enforced by [database.rules.json](../database.rules.json) (default `.read: false`, `.write: false`; timestamps bounded to `<= now + 60000`).
 
 ```json
 {
   "presence": {
     "{userId}": {
-      "lastSeen": 1733290000000,
+      "lastSeen": 1796561766927,
       "connections": {
-        "{connectionId}": {
+        "{connId}": {
           "platform": "web | android",
-          "connectedAt": 1733290000000
+          "connectedAt": 1796561766886
         }
       }
     }
@@ -186,55 +190,65 @@ Realtime Database handles volatile, high-frequency signals with server-side `onD
     "{chatId}": {
       "{userId}": {
         "isTyping": true,
-        "displayName": "Alice",
-        "updatedAt": 1733290005000
+        "displayName": "Alice Web",
+        "updatedAt": 1796561770000
       }
     }
   }
 }
 ```
 
-### Multi-Device Presence Lifecycle (`web/src/firebase/presence.ts` & `PresenceRepository.kt`)
-1. Client listens to `.info/connected`.
-2. On connect, client pushes a unique connection entry at `/presence/{uid}/connections/{connId}` (`{ platform, connectedAt }`), attaches `onDisconnect(connRef).remove()`, and registers `onDisconnect(lastSeenRef).set(ServerValue.TIMESTAMP)`.
-3. Disconnecting one device (e.g., Web) removes only that device's `connId`; if Android is still connected, `/presence/{uid}/connections` still has 1 entry so the user remains online. Once the final connection drops, the user transitions offline with the accurate server `lastSeen`.
-4. For typing indicators, client writes `/typing/{chatId}/{uid}` with `onDisconnect().remove()` so typing indicators disappear automatically even if a browser tab crashes or mobile network drops.
+- A user is **online** iff `/presence/{userId}/connections` has at least 1 child entry.
+- Every client attaches `onDisconnect(connRef).remove()` and `onDisconnect(lastSeenRef).set(ServerValue.TIMESTAMP)` on `.info/connected`, and `onDisconnect(typingRef).remove()` while typing.
 
 ---
 
 ## 4. Firebase Storage Path Schema
 
-> [!NOTE]
-> Storage security rules (`storage.rules`) are fully enforced and tested in the local Firebase Emulator Suite. Cloud Storage provisioning is skipped on the free Spark plan because new Firebase projects require the Blaze plan for Cloud Storage buckets.
+Enforced by [storage.rules](../storage.rules) (verified in local Storage Emulator). Chat attachments require `resource == null` on `create` and `allow update: if false` so uploaded binaries are **immutable**.
 
-| Path Pattern | Allowed MIME Types | Max Size | Read Access | Write Access |
-| :--- | :--- | :---: | :--- | :--- |
-| `avatars/{userId}/{fileName}` | `image/jpeg`, `image/png`, `image/webp` | 5 MB | Any signed-in user | Owner (`auth.uid == userId`) |
-| `groups/{chatId}/avatar/{fileName}` | `image/jpeg`, `image/png`, `image/webp` | 5 MB | Chat participants | Group admins |
-| `chats/{chatId}/images/{messageId}/{fileName}` | `image/jpeg`, `image/png`, `image/webp`, `image/gif` | 10 MB | Chat participants | Chat participants |
-| `chats/{chatId}/videos/{messageId}/{fileName}` | `video/mp4`, `video/webm`, `video/quicktime` | 50 MB | Chat participants | Chat participants |
-| `chats/{chatId}/audio/{messageId}/{fileName}` | `audio/mpeg`, `audio/mp4`, `audio/ogg`, `audio/webm`, `audio/wav`, `audio/aac` | 15 MB | Chat participants | Chat participants |
-| `chats/{chatId}/documents/{messageId}/{fileName}` | PDF, TXT, DOC/DOCX, XLS/XLSX, PPT/PPTX, ZIP | 25 MB | Chat participants | Chat participants |
+| Path Pattern | Allowed MIME Types | Max Size | Read | Create / Update | Delete |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `avatars/{userId}/{fileName}` | `image/jpeg`, `image/png`, `image/webp` | 5 MB | Signed-in users | Owner only | Owner only |
+| `groups/{chatId}/avatar/{fileName}` | `image/jpeg`, `image/png`, `image/webp` | 5 MB | Chat members | Group admins | Group admins |
+| `chats/{chatId}/images/{messageId}/{fileName}` | `image/jpeg`, `image/png`, `image/webp`, `image/gif` | 10 MB | Chat members | Create only (`resource == null`), chat members | Original sender or group admin |
+| `chats/{chatId}/videos/{messageId}/{fileName}` | `video/mp4`, `video/webm`, `video/quicktime` | 50 MB | Chat members | Create only (`resource == null`), chat members | Original sender or group admin |
+| `chats/{chatId}/audio/{messageId}/{fileName}` | `audio/mpeg`, `audio/mp4`, `audio/ogg`, `audio/webm`, `audio/wav`, `audio/aac`, `audio/x-m4a` | 15 MB | Chat members | Create only (`resource == null`), chat members | Original sender or group admin |
+| `chats/{chatId}/documents/{messageId}/{fileName}` | PDF, TXT, DOC/DOCX, XLS/XLSX, PPT/PPTX, ZIP | 25 MB | Chat members | Create only (`resource == null`), chat members | Original sender or group admin |
 
 ---
 
 ## 5. FCM Push Notification Payload Contract
 
-Sent to each recipient's `users/{recipientUid}/devices/{deviceId}.token` (handled locally via the Cloud Functions emulator or an external push worker):
+Dispatched by `onMessageCreated` ([functions/src/index.ts](../functions/src/index.ts)) to every unmuted, unblocked recipient device under `users/{recipientUid}/devices`:
 
 ```json
 {
   "notification": {
-    "title": "Sender Display Name (or Group Name)",
+    "title": "Sender Name (or 'Sender in Group Name')",
     "body": "Message preview or attachment label"
   },
   "data": {
-    "chatId": "chat_123",
+    "chatId": "dm_uidA_uidB | grp_abc123",
     "messageId": "msg_456",
     "senderId": "uid_sender",
-    "chatType": "direct",
-    "messageType": "text",
-    "clickAction": "/chats/chat_123"
+    "chatType": "private | group",
+    "messageType": "text | image | video | audio | document",
+    "title": "Sender Name",
+    "body": "Message preview",
+    "clickAction": "/#/messages/{chatId}"
+  },
+  "android": {
+    "priority": "high",
+    "notification": {
+      "channelId": "nexora_messages",
+      "tag": "{chatId}",
+      "clickAction": "NEXORA_OPEN_CHAT"
+    }
+  },
+  "webpush": {
+    "headers": { "Urgency": "high" },
+    "fcmOptions": { "link": "/#/messages/{chatId}" }
   }
 }
 ```
