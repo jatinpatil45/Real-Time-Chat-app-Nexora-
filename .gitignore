@@ -13,6 +13,7 @@
 
 # Firebase CLI & Emulator logs / local data
 .firebase/
+.vercel/
 firebase-debug.log*
 firestore-debug.log*
 database-debug.log*
@@ -43,3 +44,5 @@ android/app/build/
 Thumbs.db
 .vscode/
 .idea/
+
+.vercel

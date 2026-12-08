@@ -1,0 +1,19 @@
+# Exclude non-web monorepo directories and local env files from Vercel uploads
+.git
+.firebase
+.vercel
+android
+functions
+tests
+docs
+emulator-data
+node_modules
+web/node_modules
+web/dist
+.env
+.env.local
+.env.*.local
+web/.env
+web/.env.local
+web/.env.*.local
+*-debug.log*
