@@ -98,7 +98,10 @@ export function mapFirebaseError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error. If running locally, make sure the Firebase Emulator Suite is running (npm run emulators:start).';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled in Firebase Console yet.';
+    case 'auth/configuration-not-found':
+      return 'Firebase Authentication is not enabled yet. In Firebase Console -> Authentication -> Sign-in method, click Get Started and enable Email/Password.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Authentication. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.';
     case 'storage/unauthorized':
       return 'Upload rejected by Storage security rules (check image type and 5 MB limit).';
     case 'storage/bucket-not-found':

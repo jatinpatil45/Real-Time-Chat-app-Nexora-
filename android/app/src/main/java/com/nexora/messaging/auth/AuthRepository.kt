@@ -62,7 +62,8 @@ object AuthValidation {
                     "Invalid email or password."
                 "ERROR_WEAK_PASSWORD" -> "Password is too weak. Use at least 8 characters."
                 "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a moment and try again."
-                "ERROR_OPERATION_NOT_ALLOWED" -> "Email/Password sign-in is not enabled in Firebase Console."
+                "ERROR_OPERATION_NOT_ALLOWED", "CONFIGURATION_NOT_FOUND" ->
+                    "Firebase Authentication is not enabled yet. Enable Email/Password in Firebase Console -> Authentication -> Sign-in method."
                 else -> error.localizedMessage ?: "Authentication failed."
             }
         }
