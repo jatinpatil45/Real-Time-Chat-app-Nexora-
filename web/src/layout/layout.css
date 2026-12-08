@@ -307,15 +307,13 @@
 
   .nx-sidebar-brand {
     padding: 0 0 16px;
+    display: flex;
+    justify-content: center;
   }
 
   .nx-sidebar-label,
   .nx-sidebar-user-meta {
     display: none !important;
-  }
-
-  .nx-tablet-logo-only {
-    display: flex !important;
   }
 
   .nx-nav-item {

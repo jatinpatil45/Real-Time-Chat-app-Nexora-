@@ -51,12 +51,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     <aside className="nx-sidebar" aria-label="Primary navigation">
       <div>
         <div className="nx-sidebar-brand">
-          <div className="nx-sidebar-label">
-            <NexoraLogo size={34} showWordmark />
-          </div>
-          <div style={{ display: 'none' }} className="nx-tablet-logo-only">
-            <NexoraLogo size={34} showWordmark={false} />
-          </div>
+          <NexoraLogo size={34} showWordmark wordmarkClassName="nx-sidebar-label" />
         </div>
 
         <nav className="nx-sidebar-nav">
