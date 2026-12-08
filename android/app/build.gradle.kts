@@ -14,7 +14,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionName = "0.6.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -96,6 +96,8 @@ dependencies {
     implementation(libs.firebase.database)
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.storage)
+    implementation(libs.firebase.appcheck.playintegrity)
+    debugImplementation(libs.firebase.appcheck.debug)
 
     debugImplementation(libs.androidx.ui.tooling)
 }
