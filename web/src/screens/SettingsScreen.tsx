@@ -1,9 +1,31 @@
-import React, { useState } from 'react';
-import { Bell, Database, Eye, LogOut, Monitor, Moon, Shield, Sun, UserCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  Database,
+  Eye,
+  Laptop,
+  LogOut,
+  Monitor,
+  Moon,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
 import { Badge, Button, Switch } from '../design-system/components';
 import { useTheme, type ThemePreference } from '../design-system/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
 import { unblockUser } from '../firebase/chatService';
+import { getAppCheckStatus } from '../firebase/config';
+import {
+  getOrCreateWebDeviceId,
+  registerWebPushToken,
+  removeRegisteredDevice,
+  subscribeUserDevices,
+  updateUserSettings,
+  type RegisteredDeviceItem,
+} from '../firebase/messaging';
 import type { UserProfile } from '../firebase/types';
 import type { AppSection } from '../navigation/useAppRoute';
 
@@ -31,9 +53,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 }) => {
   const { preference, resolvedTheme, setPreference } = useTheme();
   const { user, profile, emailVerified, isEmulatorMode, logout } = useAuth();
-  const [readReceipts, setReadReceipts] = useState(true);
-  const [pushPreview, setPushPreview] = useState(true);
-  const [showOnlineStatus, setShowOnlineStatus] = useState(true);
+  const [devices, setDevices] = useState<RegisteredDeviceItem[]>([]);
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [registeringPush, setRegisteringPush] = useState(false);
+
+  const currentDeviceId = getOrCreateWebDeviceId();
+  const appCheckInfo = getAppCheckStatus();
+
+  const readReceipts = profile?.settings?.readReceipts ?? true;
+  const lastSeenVisibility = profile?.settings?.lastSeenVisibility ?? 'everyone';
+  const notificationsEnabled = profile?.settings?.notificationsEnabled ?? true;
+
+  useEffect(() => {
+    if (!user) {
+      setDevices([]);
+      return undefined;
+    }
+    return subscribeUserDevices(user.uid, setDevices);
+  }, [user]);
+
+  const handleToggleSetting = async (patch: {
+    readReceipts?: boolean;
+    notificationsEnabled?: boolean;
+  }) => {
+    if (!user) return;
+    setPushFeedback(null);
+    try {
+      await updateUserSettings(user.uid, {
+        readReceipts: patch.readReceipts ?? readReceipts,
+        lastSeenVisibility,
+        notificationsEnabled: patch.notificationsEnabled ?? notificationsEnabled,
+      });
+    } catch (err) {
+      setPushFeedback(err instanceof Error ? err.message : 'Unable to save setting.');
+    }
+  };
+
+  const handleEnableBrowserPush = async () => {
+    if (!user) return;
+    setRegisteringPush(true);
+    setPushFeedback(null);
+    try {
+      const result = await registerWebPushToken(user.uid, currentDeviceId);
+      setPushFeedback(result.status);
+    } catch (err) {
+      setPushFeedback(err instanceof Error ? err.message : 'Failed to register push notifications.');
+    } finally {
+      setRegisteringPush(false);
+    }
+  };
 
   const handleSignOut = async () => {
     await logout();
@@ -55,7 +123,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             Settings
           </h1>
           <p style={{ margin: '4px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-            Customize appearance, privacy preferences, and manage your session.
+            Customize appearance, push notifications, registered devices, and security.
           </p>
         </div>
 
@@ -115,31 +183,50 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </section>
 
-        {/* Privacy & Notifications */}
+        {/* Privacy & Push Notifications (Persisted to Firestore) */}
         <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Privacy & Notifications</h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Privacy & Notifications</h2>
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Bell size={14} />}
+              disabled={registeringPush}
+              onClick={handleEnableBrowserPush}
+            >
+              {registeringPush ? 'Registering...' : 'Enable Browser Push'}
+            </Button>
+          </div>
+
+          {pushFeedback && (
+            <div
+              role="status"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 'var(--nx-radius-md)',
+                backgroundColor: 'var(--nx-bg-elevated)',
+                fontSize: 12.5,
+                color: 'var(--nx-text-secondary)',
+              }}
+            >
+              {pushFeedback}
+            </div>
+          )}
 
           {[
             {
               Icon: Eye,
               title: 'Read Receipts',
-              desc: 'Show blue double-check marks when messages are read.',
+              desc: 'Synced across Web & Android via O(1) read cursors.',
               checked: readReceipts,
-              onChange: setReadReceipts,
-            },
-            {
-              Icon: Shield,
-              title: 'Online Presence',
-              desc: 'Share live availability via Realtime Database onDisconnect().',
-              checked: showOnlineStatus,
-              onChange: setShowOnlineStatus,
+              onChange: (next: boolean) => void handleToggleSetting({ readReceipts: next }),
             },
             {
               Icon: Bell,
               title: 'Push Notifications (FCM)',
-              desc: 'Deliver background alerts to registered Web & Android devices.',
-              checked: pushPreview,
-              onChange: setPushPreview,
+              desc: 'Notify registered Web & Android devices on new unmuted messages.',
+              checked: notificationsEnabled,
+              onChange: (next: boolean) => void handleToggleSetting({ notificationsEnabled: next }),
             },
           ].map(({ Icon, title, desc, checked, onChange }) => (
             <div
@@ -179,7 +266,74 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           ))}
         </section>
 
-        {/* Blocked Users Management (Phase 4) */}
+        {/* Registered Multi-Device FCM Tokens */}
+        <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Registered Devices</h2>
+            <Badge variant="subtle">{devices.length}</Badge>
+          </div>
+          {devices.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--nx-text-secondary)' }}>
+              No push notification devices registered yet. Click &ldquo;Enable Browser Push&rdquo; or sign in on Android.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {devices.map((dev) => {
+                const isThisBrowser = dev.deviceId === currentDeviceId;
+                return (
+                  <div
+                    key={dev.deviceId}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--nx-radius-md)',
+                      backgroundColor: 'var(--nx-bg-elevated)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      {dev.platform === 'android' ? (
+                        <Smartphone size={18} style={{ color: 'var(--nx-brand)', flexShrink: 0 }} />
+                      ) : (
+                        <Laptop size={18} style={{ color: 'var(--nx-brand)', flexShrink: 0 }} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                          {dev.platform === 'android' ? 'Android Device' : 'Web Browser'}
+                          {isThisBrowser ? ' (This device)' : ''}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--nx-text-secondary)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {dev.deviceName || dev.deviceId} ·{' '}
+                          {dev.notificationsEnabled ? 'Enabled' : 'Paused'}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<Trash2 size={13} />}
+                      onClick={() => user && void removeRegisteredDevice(user.uid, dev.deviceId)}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Blocked Users Management */}
         <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Blocked Users</h2>
@@ -229,6 +383,29 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               })}
             </div>
           )}
+        </section>
+
+        {/* Security & App Check Card */}
+        <section className="nx-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ShieldCheck size={18} style={{ color: 'var(--nx-brand)' }} />
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Security & App Check</h2>
+            </div>
+            <Badge variant={appCheckInfo.enabled ? 'brand' : 'subtle'}>
+              {appCheckInfo.enabled ? 'App Check Active' : 'Configured'}
+            </Badge>
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--nx-text-secondary)', lineHeight: 1.55 }}>
+            <div>
+              <strong>App Check:</strong> {appCheckInfo.reason}
+            </div>
+            <div>
+              <strong>Server Authorization:</strong> Firestore, Realtime Database, and Storage rules
+              enforce ownership, membership, group admin roles, and immutable attachments independently
+              of client UI checks.
+            </div>
+          </div>
         </section>
 
         {/* Authenticated Session & Backend Info */}

@@ -7,7 +7,7 @@
         ".read": "auth != null",
         ".write": "auth != null && auth.uid === $uid",
         "lastSeen": {
-          ".validate": "newData.isNumber()"
+          ".validate": "newData.isNumber() && newData.val() <= now + 60000"
         },
         "connections": {
           "$connId": {
@@ -16,35 +16,11 @@
               ".validate": "newData.isString() && (newData.val() === 'web' || newData.val() === 'android')"
             },
             "connectedAt": {
-              ".validate": "newData.isNumber()"
+              ".validate": "newData.isNumber() && newData.val() <= now + 60000"
             },
             "$other": {
               ".validate": false
             }
-          }
-        },
-        "$other": {
-          ".validate": false
-        }
-      }
-    },
-    "status": {
-      "$uid": {
-        ".read": "auth != null",
-        ".write": "auth != null && auth.uid === $uid",
-        ".validate": "newData.hasChildren(['state', 'lastChanged', 'platform'])",
-        "state": {
-          ".validate": "newData.isString() && (newData.val() === 'online' || newData.val() === 'offline')"
-        },
-        "lastChanged": {
-          ".validate": "newData.isNumber()"
-        },
-        "platform": {
-          ".validate": "newData.isString() && (newData.val() === 'web' || newData.val() === 'android')"
-        },
-        "connections": {
-          "$connId": {
-            ".validate": "newData.isBoolean()"
           }
         },
         "$other": {
@@ -74,7 +50,7 @@
             ".validate": "newData.isString() && newData.val().length <= 80"
           },
           "updatedAt": {
-            ".validate": "newData.isNumber()"
+            ".validate": "newData.isNumber() && newData.val() <= now + 60000"
           },
           "$other": {
             ".validate": false

@@ -3,6 +3,11 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { logoutUser, reloadCurrentUser } from '../firebase/authService';
+import {
+  hasConfiguredVapidKey,
+  registerWebPushToken,
+  unregisterCurrentWebDevice,
+} from '../firebase/messaging';
 import { startMultiDevicePresence } from '../firebase/presence';
 import type { UserProfile } from '../firebase/types';
 
@@ -58,6 +63,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user]);
 
+  // Silently refresh Web FCM device token when browser permission is already granted
+  useEffect(() => {
+    if (!user || !profile) return;
+    if (profile.settings?.notificationsEnabled === false) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission === 'granted' && hasConfiguredVapidKey()) {
+      void registerWebPushToken(user.uid).catch(() => {});
+    }
+  }, [user, profile?.settings?.notificationsEnabled]);
+
   // Real-time Firestore listener so edits from Android appear immediately on Web
   useEffect(() => {
     if (!user) return undefined;
@@ -89,12 +104,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(async () => {
+    const currentUid = user?.uid;
     if (stopPresenceRef.current) {
       await stopPresenceRef.current();
       stopPresenceRef.current = null;
     }
+    if (currentUid) {
+      await unregisterCurrentWebDevice(currentUid);
+    }
     await logoutUser();
-  }, []);
+  }, [user]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

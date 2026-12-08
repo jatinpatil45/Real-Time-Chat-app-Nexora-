@@ -12,40 +12,54 @@ service firebase.storage {
 
     function isChatParticipant(chatId) {
       return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/chats/$(chatId))
         && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.members;
     }
 
     function isChatAdmin(chatId) {
       return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/chats/$(chatId))
+        && firestore.get(/databases/(default)/documents/chats/$(chatId)).data.type == 'group'
         && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.adminIds;
+    }
+
+    function isMessageSender(chatId, messageId) {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/chats/$(chatId)/messages/$(messageId))
+        && firestore.get(/databases/(default)/documents/chats/$(chatId)/messages/$(messageId)).data.senderId == request.auth.uid;
     }
 
     function isAvatarImage() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
     }
 
     function isChatImage() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('^image/(jpeg|png|webp|gif)$');
     }
 
     function isChatVideo() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 50 * 1024 * 1024
         && request.resource.contentType.matches('^video/(mp4|webm|quicktime)$');
     }
 
     function isChatAudio() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 15 * 1024 * 1024
         && request.resource.contentType.matches('^audio/(mpeg|mp4|ogg|webm|wav|aac|x-m4a)$');
     }
 
     function isChatDocument() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 25 * 1024 * 1024
         && (
           request.resource.contentType == 'application/pdf'
@@ -61,7 +75,7 @@ service firebase.storage {
     }
 
     // -------------------------------------------------------------------------
-    // User Avatars (5 MB max, JPEG/PNG/WebP)
+    // User Avatars (5 MB max, JPEG/PNG/WebP; strictly owner write/delete)
     // -------------------------------------------------------------------------
     match /avatars/{userId}/{fileName} {
       allow read: if isSignedIn();
@@ -79,30 +93,35 @@ service firebase.storage {
     }
 
     // -------------------------------------------------------------------------
-    // Chat Media Attachments (Participants Only + Strict Size & MIME Checks)
+    // Chat Media Attachments (Participants Only, Immutable Objects,
+    // Strict Size & MIME Checks, Sender or Group Admin Delete Only)
     // -------------------------------------------------------------------------
     match /chats/{chatId}/images/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create, update: if isChatParticipant(chatId) && isChatImage();
-      allow delete: if isChatParticipant(chatId);
+      allow create: if isChatParticipant(chatId) && isChatImage();
+      allow update: if false;
+      allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/videos/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create, update: if isChatParticipant(chatId) && isChatVideo();
-      allow delete: if isChatParticipant(chatId);
+      allow create: if isChatParticipant(chatId) && isChatVideo();
+      allow update: if false;
+      allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/audio/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create, update: if isChatParticipant(chatId) && isChatAudio();
-      allow delete: if isChatParticipant(chatId);
+      allow create: if isChatParticipant(chatId) && isChatAudio();
+      allow update: if false;
+      allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/documents/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create, update: if isChatParticipant(chatId) && isChatDocument();
-      allow delete: if isChatParticipant(chatId);
+      allow create: if isChatParticipant(chatId) && isChatDocument();
+      allow update: if false;
+      allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     // -------------------------------------------------------------------------

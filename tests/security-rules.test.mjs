@@ -18,21 +18,21 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { ref as dbRef, get as dbGet, set as dbSet, remove as dbRemove } from 'firebase/database';
-import { ref as storageRef, uploadBytes, getBytes } from 'firebase/storage';
+import { ref as storageRef, uploadBytes, getBytes, deleteObject } from 'firebase/storage';
 
 const PROJECT_ID = 'nexora-messaging-app';
 const ROOT = process.cwd();
 
 let testEnv;
 
-function validUserProfile(uid, username) {
+function validUserProfile(uid, username, email = `${uid}@nexora.app`) {
   const now = Timestamp.now();
   return {
     uid,
     username,
     usernameLower: username.toLowerCase(),
     displayName: `User ${uid}`,
-    email: `${uid}@nexora.app`,
+    email,
     photoUrl: null,
     bio: 'Hello NEXORA',
     isOnline: true,
@@ -47,9 +47,9 @@ function validUserProfile(uid, username) {
   };
 }
 
-async function createProfileWithUsernameTx(db, uid, username) {
+async function createProfileWithUsernameTx(db, uid, username, email = `${uid}@nexora.app`) {
   const usernameLower = username.toLowerCase();
-  const profile = validUserProfile(uid, username);
+  const profile = validUserProfile(uid, username, email);
   return runTransaction(db, async (tx) => {
     const unameRef = doc(db, 'usernames', usernameLower);
     const unameSnap = await tx.get(unameRef);
@@ -121,6 +121,7 @@ function validTextMessage(messageId, senderId, text = 'Hello!', replyTo = null) 
     senderId,
     text,
     type: 'text',
+    media: null,
     createdAt: Timestamp.now(),
     editedAt: null,
     replyTo,
@@ -162,7 +163,7 @@ beforeEach(async () => {
 });
 
 // ============================================================================
-// 1. CLOUD FIRESTORE SECURITY RULES
+// 1. CLOUD FIRESTORE SECURITY RULES (Phase 6 Hardened)
 // ============================================================================
 describe('Firestore Security Rules', () => {
   it('denies all unauthenticated reads and writes', async () => {
@@ -173,19 +174,46 @@ describe('Firestore Security Rules', () => {
     await assertFails(getDoc(doc(anonDb, 'chats/dm_alice_bob')));
   });
 
-  it('enforces atomic unique username reservation and blocks storing passwords in Firestore', async () => {
-    const aliceDb = testEnv.authenticatedContext('alice').firestore();
-    const bobDb = testEnv.authenticatedContext('bob').firestore();
+  it('restricts unauthorized profile modifications, email spoofing, role injection, and password fields', async () => {
+    const aliceDb = testEnv.authenticatedContext('alice', { email: 'alice@nexora.app' }).firestore();
+    const bobDb = testEnv.authenticatedContext('bob', { email: 'bob@nexora.app' }).firestore();
 
+    // Cannot create profile without atomic username reservation
     await assertFails(
       setDoc(doc(aliceDb, 'users/alice'), validUserProfile('alice', 'Alice_Dev')),
     );
+
+    // Cannot forge mismatched email on create
+    await assert.rejects(() =>
+      createProfileWithUsernameTx(aliceDb, 'alice', 'Alice_Dev', 'spoofed@evil.com'),
+    );
+
+    // Valid atomic create succeeds
     await assertSucceeds(createProfileWithUsernameTx(aliceDb, 'alice', 'Alice_Dev'));
+
+    // Duplicate case-insensitive username fails
     await assert.rejects(
       () => createProfileWithUsernameTx(bobDb, 'bob', 'ALICE_DEV'),
       /USERNAME_TAKEN/,
     );
 
+    // Bob cannot modify Alice's profile
+    await assertFails(
+      updateDoc(doc(bobDb, 'users/alice'), { displayName: 'Hacked Alice', updatedAt: Timestamp.now() }),
+    );
+
+    // Alice cannot mutate her own email, uid, or inject privileged fields (role/isAdmin) or javascript: photoUrl
+    await assertFails(
+      updateDoc(doc(aliceDb, 'users/alice'), { email: 'other@nexora.app', updatedAt: Timestamp.now() }),
+    );
+    await assertFails(
+      updateDoc(doc(aliceDb, 'users/alice'), { role: 'superadmin', updatedAt: Timestamp.now() }),
+    );
+    await assertFails(
+      updateDoc(doc(aliceDb, 'users/alice'), { photoUrl: 'javascript:alert(1)', updatedAt: Timestamp.now() }),
+    );
+
+    // Password field blocked on profile creation
     const batch = writeBatch(bobDb);
     const now = Timestamp.now();
     batch.set(doc(bobDb, 'usernames/bob_dev'), {
@@ -201,11 +229,45 @@ describe('Firestore Security Rules', () => {
     await assertFails(batch.commit());
   });
 
-  it('isolates private chatPrefs (pin/archive/mute), blocked list, and devices to the owner', async () => {
+  it('isolates private devices (multi-device FCM), chatPrefs (pin/archive/mute), and blocked list to owner', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
     const now = Timestamp.now();
 
+    // Multi-device FCM registration for Alice (web + android)
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'users/alice/devices/web_device_1'), {
+        token: 'fcm_web_token_1234567890',
+        platform: 'web',
+        deviceName: 'Chrome Desktop',
+        notificationsEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'users/alice/devices/android_device_1'), {
+        token: 'fcm_android_token_0987654321',
+        platform: 'android',
+        deviceName: 'Pixel 7',
+        notificationsEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    // Bob cannot read or write Alice's FCM tokens
+    await assertFails(getDoc(doc(bobDb, 'users/alice/devices/web_device_1')));
+    await assertFails(
+      setDoc(doc(bobDb, 'users/alice/devices/evil_device'), {
+        token: 'stolen_token_1234567890',
+        platform: 'web',
+        notificationsEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+
+    // chatPrefs owner isolation
     await assertSucceeds(
       setDoc(doc(aliceDb, 'users/alice/chatPrefs/dm_alice_bob'), {
         chatId: 'dm_alice_bob',
@@ -226,6 +288,7 @@ describe('Firestore Security Rules', () => {
       }),
     );
 
+    // blocked list owner isolation
     await assertSucceeds(
       setDoc(doc(aliceDb, 'users/alice/blocked/bob'), {
         blockedUid: 'bob',
@@ -235,7 +298,7 @@ describe('Firestore Security Rules', () => {
     await assertFails(getDoc(doc(bobDb, 'users/alice/blocked/bob')));
   });
 
-  it('enforces private chats, per-user delivery/read cursors, user blocking, media metadata, and blocks Base64', async () => {
+  it('prevents cursor spoofing, unauthorized message deletion, forged system messages, and bad media paths', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
     const charlieDb = testEnv.authenticatedContext('charlie').firestore();
@@ -244,8 +307,9 @@ describe('Firestore Security Rules', () => {
     await assertSucceeds(setDoc(doc(aliceDb, `chats/${chatId}`), validPrivateChat('alice', 'bob')));
     await assertFails(getDoc(doc(charlieDb, `chats/${chatId}`)));
 
-    // Per-user delivery and read cursors update cleanly
     const now = Timestamp.now();
+
+    // Own cursor update succeeds; forging another user's read/delivered cursor FAILS
     await assertSucceeds(
       updateDoc(doc(bobDb, `chats/${chatId}`), {
         'deliveredCursors.bob': now,
@@ -253,8 +317,28 @@ describe('Firestore Security Rules', () => {
         'unreadCounts.bob': 0,
       }),
     );
+    await assertFails(
+      updateDoc(doc(aliceDb, `chats/${chatId}`), {
+        'readCursors.bob': now,
+      }),
+    );
 
-    // Valid image media message metadata succeeds; Base64 URL or oversized bytes fail
+    // Client cannot forge a system message
+    await assertFails(
+      setDoc(doc(aliceDb, `chats/${chatId}/messages/msg-sys`), {
+        messageId: 'msg-sys',
+        senderId: 'alice',
+        text: 'Fake system announcement',
+        type: 'system',
+        media: null,
+        createdAt: now,
+        editedAt: null,
+        replyTo: null,
+        deleted: false,
+      }),
+    );
+
+    // Valid image media metadata succeeds; mismatched storagePath from another chat FAILS
     await assertSucceeds(
       setDoc(doc(aliceDb, `chats/${chatId}/messages/msg-img`), {
         messageId: 'msg-img',
@@ -275,13 +359,65 @@ describe('Firestore Security Rules', () => {
       }),
     );
     await assertFails(
+      setDoc(doc(aliceDb, `chats/${chatId}/messages/msg-badpath`), {
+        messageId: 'msg-badpath',
+        senderId: 'alice',
+        text: 'Cross-chat path',
+        type: 'image',
+        media: {
+          url: 'https://firebasestorage.googleapis.com/v0/b/test/o/other.png?alt=media',
+          storagePath: 'chats/other_chat/images/msg-badpath/other.png',
+          fileName: 'other.png',
+          mimeType: 'image/png',
+          sizeBytes: 1024,
+        },
+        createdAt: now,
+        editedAt: null,
+        replyTo: null,
+        deleted: false,
+      }),
+    );
+    await assertFails(
       setDoc(
         doc(aliceDb, `chats/${chatId}/messages/msg-b64`),
         validTextMessage('msg-b64', 'alice', 'data:image/png;base64,iVBORw0KGgo='),
       ),
     );
 
-    // Blocking Bob prevents Bob from sending new messages in the private chat
+    // Unauthorized message deletion & hard deletion strictly blocked
+    await assertSucceeds(
+      setDoc(doc(aliceDb, `chats/${chatId}/messages/m-alice`), validTextMessage('m-alice', 'alice', 'Original')),
+    );
+    // Hard delete forbidden even by original sender
+    await assertFails(deleteDoc(doc(aliceDb, `chats/${chatId}/messages/m-alice`)));
+    await assertFails(deleteDoc(doc(bobDb, `chats/${chatId}/messages/m-alice`)));
+    // Bob cannot soft-delete or edit Alice's message
+    await assertFails(
+      updateDoc(doc(bobDb, `chats/${chatId}/messages/m-alice`), {
+        deleted: true,
+        text: '',
+        media: null,
+        editedAt: now,
+      }),
+    );
+    // Original sender Alice can soft-delete her own message once, and cannot re-edit after deletion
+    await assertSucceeds(
+      updateDoc(doc(aliceDb, `chats/${chatId}/messages/m-alice`), {
+        deleted: true,
+        text: '',
+        media: null,
+        editedAt: now,
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(aliceDb, `chats/${chatId}/messages/m-alice`), {
+        deleted: false,
+        text: 'Resurrected',
+        editedAt: now,
+      }),
+    );
+
+    // Blocking enforcement
     await assertSucceeds(
       setDoc(doc(aliceDb, 'users/alice/blocked/bob'), { blockedUid: 'bob', createdAt: now }),
     );
@@ -291,8 +427,6 @@ describe('Firestore Security Rules', () => {
         validTextMessage('msg-blocked', 'bob', 'Should be blocked'),
       ),
     );
-
-    // Unblocking restores messaging
     await assertSucceeds(deleteDoc(doc(aliceDb, 'users/alice/blocked/bob')));
     await assertSucceeds(
       setDoc(
@@ -302,9 +436,10 @@ describe('Firestore Security Rules', () => {
     );
   });
 
-  it('enforces group admin roles, member management, and leave-group authorization', async () => {
+  it('enforces group admin roles, prevents non-admin adminIds tampering on leave, and verifies handoff', async () => {
     const aliceDb = testEnv.authenticatedContext('alice').firestore();
     const bobDb = testEnv.authenticatedContext('bob').firestore();
+    const charlieDb = testEnv.authenticatedContext('charlie').firestore();
     const daveDb = testEnv.authenticatedContext('dave').firestore();
 
     await assertSucceeds(
@@ -324,9 +459,18 @@ describe('Firestore Security Rules', () => {
       }),
     );
 
-    // Non-admin Dave cannot rename group or delete it, CAN send a message, and CAN leave group
+    // Non-admin Dave CANNOT rename, delete, or tamper with adminIds while leaving
     await assertFails(updateDoc(doc(daveDb, 'chats/grp-1'), { name: 'Hijacked', updatedAt: Timestamp.now() }));
     await assertFails(deleteDoc(doc(daveDb, 'chats/grp-1')));
+    await assertFails(
+      updateDoc(doc(daveDb, 'chats/grp-1'), {
+        members: ['alice', 'bob', 'charlie'],
+        adminIds: ['charlie'], // Tampering with adminIds as a non-admin!
+        updatedAt: Timestamp.now(),
+      }),
+    );
+
+    // Non-admin Dave CAN send messages and leave cleanly without altering adminIds
     await assertSucceeds(
       setDoc(
         doc(daveDb, 'chats/grp-1/messages/m-dave'),
@@ -341,10 +485,33 @@ describe('Firestore Security Rules', () => {
       }),
     );
 
-    // Promoted admin Bob can now update description
+    // Co-admin Bob leaves while Alice remains admin: Bob CANNOT also remove Alice from adminIds
+    await assertFails(
+      updateDoc(doc(bobDb, 'chats/grp-1'), {
+        members: ['alice', 'charlie'],
+        adminIds: ['charlie'],
+        updatedAt: Timestamp.now(),
+      }),
+    );
     await assertSucceeds(
       updateDoc(doc(bobDb, 'chats/grp-1'), {
-        description: 'Updated by co-admin Bob',
+        members: ['alice', 'charlie'],
+        adminIds: ['alice'],
+        updatedAt: Timestamp.now(),
+      }),
+    );
+
+    // Last admin Alice leaves -> promotes remaining member Charlie
+    await assertSucceeds(
+      updateDoc(doc(aliceDb, 'chats/grp-1'), {
+        members: ['charlie'],
+        adminIds: ['charlie'],
+        updatedAt: Timestamp.now(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(charlieDb, 'chats/grp-1'), {
+        description: 'Charlie is now admin',
         updatedAt: Timestamp.now(),
       }),
     );
@@ -355,12 +522,17 @@ describe('Firestore Security Rules', () => {
 // 2. REALTIME DATABASE SECURITY RULES (Multi-Device Presence & Typing)
 // ============================================================================
 describe('Realtime Database Security Rules', () => {
-  it('supports multi-device /presence/{uid}/connections and /lastSeen owned strictly by uid', async () => {
+  it('enforces multi-device /presence ownership, rejects legacy /status writes and future timestamp spoofing', async () => {
     const anonRtdb = testEnv.unauthenticatedContext().database();
     const aliceRtdb = testEnv.authenticatedContext('alice').database();
     const bobRtdb = testEnv.authenticatedContext('bob').database();
 
     await assertFails(dbGet(dbRef(anonRtdb, 'presence/alice')));
+
+    // Legacy /status path is locked down
+    await assertFails(
+      dbSet(dbRef(aliceRtdb, 'status/alice'), { state: 'online', lastChanged: Date.now(), platform: 'web' }),
+    );
 
     // Alice connects from BOTH Web and Android simultaneously
     await assertSucceeds(
@@ -386,12 +558,15 @@ describe('Realtime Database Security Rules', () => {
       }),
     );
 
-    // Invalid platform rejected
+    // Invalid platform or spoofed far-future timestamp rejected
     await assertFails(
       dbSet(dbRef(aliceRtdb, 'presence/alice/connections/bad'), {
         platform: 'toaster',
         connectedAt: Date.now(),
       }),
+    );
+    await assertFails(
+      dbSet(dbRef(aliceRtdb, 'presence/alice/lastSeen'), Date.now() + 3_600_000),
     );
   });
 
@@ -420,16 +595,24 @@ describe('Realtime Database Security Rules', () => {
 });
 
 // ============================================================================
-// 3. FIREBASE STORAGE SECURITY RULES (Avatars, Group Icons, Media)
+// 3. FIREBASE STORAGE SECURITY RULES (Avatars, Group Icons, Immutable Media)
 // ============================================================================
 describe('Firebase Storage Security Rules', () => {
-  it('enforces avatar ownership, group admin avatar uploads, and chat member media uploads', async () => {
+  it('enforces avatar ownership, group admin avatar uploads, immutable media, and sender/admin-only deletion', async () => {
     const chatId = buildPrivateChatId('alice', 'bob');
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), `chats/${chatId}`), validPrivateChat('alice', 'bob'));
       await setDoc(
+        doc(ctx.firestore(), `chats/${chatId}/messages/m1`),
+        validTextMessage('m1', 'alice', 'Photo'),
+      );
+      await setDoc(
         doc(ctx.firestore(), 'chats/grp-media'),
         validGroupChat('grp-media', 'alice', ['alice', 'bob']),
+      );
+      await setDoc(
+        doc(ctx.firestore(), 'chats/grp-media/messages/gm1'),
+        validTextMessage('gm1', 'bob', 'Bob photo'),
       );
     });
 
@@ -450,7 +633,7 @@ describe('Firebase Storage Security Rules', () => {
       }),
     );
 
-    // Chat media (image, video, audio, document): members allowed, non-member Charlie blocked
+    // Chat media uploads: members allowed, non-member Charlie blocked, exe blocked
     await assertSucceeds(
       uploadBytes(storageRef(aliceStorage, `chats/${chatId}/images/m1/pic.png`), sampleBytes, {
         contentType: 'image/png',
@@ -472,6 +655,27 @@ describe('Firebase Storage Security Rules', () => {
       }),
     );
     await assertSucceeds(getBytes(storageRef(bobStorage, `chats/${chatId}/images/m1/pic.png`)));
+
+    // Immutable media: Bob CANNOT overwrite or delete Alice's uploaded image in 1:1 chat
+    await assertFails(
+      uploadBytes(storageRef(bobStorage, `chats/${chatId}/images/m1/pic.png`), sampleBytes, {
+        contentType: 'image/png',
+      }),
+    );
+    await assertFails(deleteObject(storageRef(bobStorage, `chats/${chatId}/images/m1/pic.png`)));
+
+    // Original sender Alice CAN delete her own uploaded image
+    await assertSucceeds(deleteObject(storageRef(aliceStorage, `chats/${chatId}/images/m1/pic.png`)));
+
+    // Group admin Alice CAN delete regular member Bob's group attachment for moderation
+    await assertSucceeds(
+      uploadBytes(storageRef(bobStorage, 'chats/grp-media/images/gm1/bob.png'), sampleBytes, {
+        contentType: 'image/png',
+      }),
+    );
+    await assertSucceeds(deleteObject(storageRef(aliceStorage, 'chats/grp-media/images/gm1/bob.png')));
+
+    // Non-member Charlie & disallowed MIME types blocked
     await assertFails(
       uploadBytes(storageRef(charlieStorage, `chats/${chatId}/images/m5/hack.png`), sampleBytes, {
         contentType: 'image/png',

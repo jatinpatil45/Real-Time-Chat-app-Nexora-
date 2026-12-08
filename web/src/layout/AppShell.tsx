@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { MessageSquare, MessageSquarePlus, Settings, User, Users } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Bell, MessageSquare, MessageSquarePlus, Settings, User, Users, X } from 'lucide-react';
 import { Button } from '../design-system/components';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { ChatListPanel } from '../components/ChatListPanel';
@@ -9,12 +9,22 @@ import { ContactsScreen } from '../screens/ContactsScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { useAuth } from '../auth/AuthContext';
+import {
+  subscribeForegroundMessages,
+  subscribeServiceWorkerNavigation,
+} from '../firebase/messaging';
 import { useUserChats } from '../hooks/useUserChats';
 import type { AppRoute, AppSection } from '../navigation/useAppRoute';
 
 interface AppShellProps {
   route: AppRoute;
   onNavigate: (section: AppSection, chatId?: string | null) => void;
+}
+
+interface IncomingToast {
+  title: string;
+  body: string;
+  chatId: string;
 }
 
 const MOBILE_TABS: Array<{
@@ -33,6 +43,8 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const currentUid = user?.uid ?? '';
   const currentUserName = profile?.displayName || user?.displayName || 'You';
   const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [incomingToast, setIncomingToast] = useState<IncomingToast | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const {
     chats,
@@ -47,6 +59,49 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const selectedChat = route.chatId
     ? chats.find((c) => c.chatId === route.chatId) ?? null
     : chats.find((c) => !chatPrefsById[c.chatId]?.archived) ?? chats[0] ?? null;
+
+  const activeChatIdRef = useRef<string | null>(null);
+  activeChatIdRef.current = route.section === 'messages' ? selectedChat?.chatId ?? null : null;
+  const chatPrefsRef = useRef(chatPrefsById);
+  chatPrefsRef.current = chatPrefsById;
+
+  // Handle Service Worker notification click deep-linking (opens the exact conversation)
+  useEffect(() => {
+    return subscribeServiceWorkerNavigation((chatId) => {
+      onNavigate('messages', chatId);
+    });
+  }, [onNavigate]);
+
+  // Handle foreground FCM notifications (respects muted conversations & currently active chat)
+  useEffect(() => {
+    if (!user) return undefined;
+    let active = true;
+    let unsub: (() => void) | null = null;
+
+    void subscribeForegroundMessages((payload) => {
+      if (!active) return;
+      const chatId = payload.data?.chatId ?? '';
+      if (!chatId) return;
+      if (chatPrefsRef.current[chatId]?.muted) return;
+      if (activeChatIdRef.current === chatId) return;
+
+      const title = payload.notification?.title || payload.data?.title || 'New message';
+      const body = payload.notification?.body || payload.data?.body || 'Tap to view conversation';
+
+      setIncomingToast({ title, body, chatId });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setIncomingToast(null), 6000);
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn?.();
+    });
+
+    return () => {
+      active = false;
+      unsub?.();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, [user]);
 
   const isMobileThreadOpen = route.section === 'messages' && Boolean(route.chatId);
 
@@ -168,6 +223,70 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
           );
         })}
       </nav>
+
+      {/* Foreground FCM Notification Toast (tap opens the exact conversation) */}
+      {incomingToast && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: 18,
+            right: 18,
+            zIndex: 80,
+            maxWidth: 360,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '12px 14px',
+            borderRadius: 'var(--nx-radius-md)',
+            backgroundColor: 'var(--nx-bg-panel)',
+            border: '1px solid var(--nx-brand)',
+            boxShadow: 'var(--nx-shadow-md)',
+          }}
+        >
+          <Bell size={18} style={{ color: 'var(--nx-brand)', flexShrink: 0 }} />
+          <button
+            type="button"
+            onClick={() => {
+              const target = incomingToast.chatId;
+              setIncomingToast(null);
+              onNavigate('messages', target);
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 'none',
+              background: 'transparent',
+              textAlign: 'left',
+              padding: 0,
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--nx-text-primary)' }}>
+              {incomingToast.title}
+            </div>
+            <div
+              style={{
+                fontSize: 12.5,
+                color: 'var(--nx-text-secondary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {incomingToast.body}
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setIncomingToast(null)}
+            className="nx-icon-btn"
+            style={{ width: 28, height: 28 }}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {showCreateGroup && currentUid && (
         <CreateGroupModal

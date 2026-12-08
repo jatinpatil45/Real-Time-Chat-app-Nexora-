@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     function hasNoForbiddenSecretFields(data) {
-      return !data.keys().hasAny(['password', 'passwordHash', 'secret', 'privateKey']);
+      return !data.keys().hasAny(['password', 'passwordHash', 'secret', 'privateKey', 'role', 'isAdmin']);
     }
 
     function hasNoBase64Payload(text) {
@@ -40,6 +40,7 @@ service cloud.firestore {
 
     function isValidUserSettings(settings) {
       return settings is map
+        && settings.keys().hasOnly(['readReceipts', 'lastSeenVisibility', 'notificationsEnabled'])
         && settings.readReceipts is bool
         && settings.notificationsEnabled is bool
         && settings.lastSeenVisibility in ['everyone', 'contacts', 'nobody'];
@@ -47,6 +48,11 @@ service cloud.firestore {
 
     function isValidUserProfileFields(data, userId) {
       return hasNoForbiddenSecretFields(data)
+        && data.keys().hasOnly([
+          'uid', 'username', 'usernameLower', 'displayName', 'email',
+          'photoUrl', 'bio', 'phoneNumber', 'isOnline', 'settings',
+          'createdAt', 'updatedAt', 'lastSeen'
+        ])
         && data.uid == userId
         && isValidString(data.displayName, 1, 80)
         && isValidUsernameDisplay(data.username)
@@ -54,6 +60,7 @@ service cloud.firestore {
         && data.username.lower() == data.usernameLower
         && isValidString(data.email, 3, 254)
         && isValidOptionalString(data.photoUrl, 2048)
+        && (data.photoUrl == null || data.photoUrl.matches('^https?://.+'))
         && data.bio is string && data.bio.size() <= 250
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -79,6 +86,23 @@ service cloud.firestore {
         && request.auth.uid in chatData.adminIds;
     }
 
+    // Prevent a user from forging another user's delivery or read receipt cursor
+    function onlyOwnCursorUpdated(field) {
+      return !(field in request.resource.data.keys())
+        || (
+          request.resource.data[field] is map
+          && (
+            !(field in resource.data.keys())
+              ? request.resource.data[field].keys().hasOnly([request.auth.uid])
+              : request.resource.data[field].diff(resource.data[field]).affectedKeys().hasOnly([request.auth.uid])
+          )
+          && (
+            !(request.auth.uid in request.resource.data[field].keys())
+            || request.resource.data[field][request.auth.uid] is timestamp
+          )
+        );
+    }
+
     // For private 1:1 chats, verify neither user has blocked the other
     function isNotBlockedInPrivateChat(chatData) {
       return chatData.type != 'private' || (
@@ -90,6 +114,7 @@ service cloud.firestore {
     function isValidReplyTo(replyTo) {
       return replyTo == null || (
         replyTo is map
+        && replyTo.keys().hasOnly(['messageId', 'senderId', 'senderName', 'text'])
         && isValidString(replyTo.messageId, 1, 128)
         && isValidString(replyTo.senderId, 1, 128)
         && isValidString(replyTo.senderName, 1, 80)
@@ -99,11 +124,14 @@ service cloud.firestore {
       );
     }
 
-    function isValidMediaMetadata(media, msgType) {
+    function isValidMediaMetadata(media, msgType, chatId, messageId) {
       return media is map
-        && isValidString(media.url, 1, 2048)
+        && media.keys().hasOnly(['url', 'storagePath', 'fileName', 'mimeType', 'sizeBytes'])
+        && isValidString(media.url, 8, 2048)
+        && media.url.matches('^https?://.+')
         && hasNoBase64Payload(media.url)
         && isValidString(media.storagePath, 1, 1024)
+        && media.storagePath.matches('^chats/' + chatId + '/(images|videos|audio|documents)/' + messageId + '/.+')
         && isValidString(media.fileName, 1, 255)
         && isValidString(media.mimeType, 3, 128)
         && media.sizeBytes is int
@@ -124,11 +152,13 @@ service cloud.firestore {
 
       allow create: if isOwner(userId)
         && isValidUserProfileFields(request.resource.data, userId)
+        && (!('email' in request.auth.token) || request.auth.token.email == null || request.resource.data.email == request.auth.token.email)
         && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == userId;
 
       allow update: if isOwner(userId)
         && isValidUserProfileFields(request.resource.data, userId)
         && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
         && request.resource.data.createdAt == resource.data.createdAt
         && (
           request.resource.data.usernameLower == resource.data.usernameLower
@@ -137,14 +167,22 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId);
 
-      // Private FCM device tokens
+      // Private FCM device tokens (multi-device; strictly owner-isolated)
       match /devices/{deviceId} {
         allow read, delete: if isOwner(userId);
 
         allow create, update: if isOwner(userId)
+          && isValidString(deviceId, 3, 128)
+          && request.resource.data.keys().hasOnly([
+            'token', 'platform', 'deviceName', 'appVersion',
+            'notificationsEnabled', 'createdAt', 'updatedAt'
+          ])
           && isValidString(request.resource.data.token, 10, 4096)
           && request.resource.data.platform in ['web', 'android']
-          && request.resource.data.notificationsEnabled is bool;
+          && (!('deviceName' in request.resource.data.keys()) || isValidOptionalString(request.resource.data.deviceName, 140))
+          && (!('appVersion' in request.resource.data.keys()) || isValidOptionalString(request.resource.data.appVersion, 40))
+          && request.resource.data.notificationsEnabled is bool
+          && request.resource.data.updatedAt is timestamp;
       }
 
       // Private blocked users list (owner-only read/write; rules check exists() across users)
@@ -152,8 +190,10 @@ service cloud.firestore {
         allow read, delete: if isOwner(userId);
 
         allow create, update: if isOwner(userId)
+          && request.resource.data.keys().hasOnly(['blockedUid', 'createdAt'])
           && blockedUserId != userId
-          && request.resource.data.blockedUid == blockedUserId;
+          && request.resource.data.blockedUid == blockedUserId
+          && request.resource.data.createdAt is timestamp;
       }
 
       // Private per-user chat preferences (Pinning, Archiving, Muting) synced across Web & Android
@@ -161,6 +201,7 @@ service cloud.firestore {
         allow read, delete: if isOwner(userId);
 
         allow create, update: if isOwner(userId)
+          && request.resource.data.keys().hasOnly(['chatId', 'pinned', 'archived', 'muted', 'updatedAt'])
           && request.resource.data.chatId == chatId
           && request.resource.data.pinned is bool
           && request.resource.data.archived is bool
@@ -177,8 +218,13 @@ service cloud.firestore {
 
       allow create: if isSignedIn()
         && isValidUsernameLower(usernameLower)
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameLower', 'createdAt'])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.usernameLower == usernameLower
+        && (!('username' in request.resource.data.keys()) || (
+          isValidUsernameDisplay(request.resource.data.username)
+          && request.resource.data.username.lower() == usernameLower
+        ))
         && request.resource.data.createdAt is timestamp;
 
       allow update: if false;
@@ -188,7 +234,7 @@ service cloud.firestore {
 
     // -------------------------------------------------------------------------
     // Chats (Private 1:1 & Group Conversations)
-    // Includes efficient per-user deliveredCursors & readCursors maps
+    // Enforces group admin/member boundaries and own-UID cursor integrity
     // -------------------------------------------------------------------------
     match /chats/{chatId} {
       allow get: if isSignedIn() && (
@@ -199,6 +245,12 @@ service cloud.firestore {
       allow list: if isSignedIn() && request.auth.uid in resource.data.members;
 
       allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'chatId', 'type', 'members', 'adminIds', 'name', 'description', 'photoUrl',
+          'lastMessage', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt',
+          'unreadCounts', 'deliveredCursors', 'readCursors',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
         && request.resource.data.chatId == chatId
         && request.resource.data.type in ['private', 'group']
         && request.resource.data.createdBy == request.auth.uid
@@ -225,14 +277,23 @@ service cloud.firestore {
             && request.resource.data.members.size() >= 2
             && request.resource.data.members.size() <= 256
             && request.resource.data.adminIds is list
+            && request.resource.data.adminIds.size() >= 1
             && request.auth.uid in request.resource.data.adminIds
+            && request.resource.data.members.hasAll(request.resource.data.adminIds)
             && isValidString(request.resource.data.name, 1, 100)
             && isValidOptionalString(request.resource.data.description, 500)
             && isValidOptionalString(request.resource.data.photoUrl, 2048)
+            && (request.resource.data.photoUrl == null || request.resource.data.photoUrl.matches('^https?://.+'))
           )
         );
 
       allow update: if isChatMember(resource.data)
+        && request.resource.data.keys().hasOnly([
+          'chatId', 'type', 'members', 'adminIds', 'name', 'description', 'photoUrl',
+          'lastMessage', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt',
+          'unreadCounts', 'deliveredCursors', 'readCursors',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
         && request.resource.data.chatId == resource.data.chatId
         && request.resource.data.type == resource.data.type
         && request.resource.data.createdBy == resource.data.createdBy
@@ -241,8 +302,10 @@ service cloud.firestore {
         && request.resource.data.lastMessage.size() <= 500
         && hasNoBase64Payload(request.resource.data.lastMessage)
         && request.resource.data.updatedAt is timestamp
+        && onlyOwnCursorUpdated('deliveredCursors')
+        && onlyOwnCursorUpdated('readCursors')
         && (
-          // Private chat: members can update messaging state and per-user delivery/read cursors
+          // Private chat: members can update messaging state and their own delivery/read cursors
           (
             resource.data.type == 'private'
             && request.resource.data.members == resource.data.members
@@ -262,8 +325,9 @@ service cloud.firestore {
             && isValidString(request.resource.data.name, 1, 100)
             && isValidOptionalString(request.resource.data.description, 500)
             && isValidOptionalString(request.resource.data.photoUrl, 2048)
+            && (request.resource.data.photoUrl == null || request.resource.data.photoUrl.matches('^https?://.+'))
           ) ||
-          // Group chat — Regular member updating messaging state & per-user delivery/read cursors
+          // Group chat — Regular member updating messaging state & own delivery/read cursors only
           (
             resource.data.type == 'group'
             && request.resource.data.members == resource.data.members
@@ -271,7 +335,7 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['lastMessage', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt', 'unreadCounts', 'deliveredCursors', 'readCursors'])
           ) ||
-          // Group chat — Any member leaving the group (removing only themselves)
+          // Group chat — Any member leaving the group (strictly removing only self; prevents non-admin adminIds tampering)
           (
             resource.data.type == 'group'
             && request.resource.data.diff(resource.data).affectedKeys()
@@ -280,15 +344,34 @@ service cloud.firestore {
             && !(request.auth.uid in request.resource.data.adminIds)
             && request.resource.data.members.size() == resource.data.members.size() - 1
             && resource.data.members.hasAll(request.resource.data.members)
-            && (request.resource.data.members.size() == 0 || request.resource.data.adminIds.size() >= 1)
             && request.resource.data.members.hasAll(request.resource.data.adminIds)
+            && (
+              // Non-admin leaving: adminIds must remain strictly unchanged
+              (!(request.auth.uid in resource.data.adminIds)
+                && request.resource.data.adminIds == resource.data.adminIds)
+              ||
+              // Admin leaving while other admins remain: only remove self from adminIds
+              (request.auth.uid in resource.data.adminIds
+                && resource.data.adminIds.size() > 1
+                && resource.data.adminIds.hasAll(request.resource.data.adminIds)
+                && request.resource.data.adminIds.size() == resource.data.adminIds.size() - 1)
+              ||
+              // Last admin leaving: nominate exactly 1 remaining member (or 0 if group now empty)
+              (request.auth.uid in resource.data.adminIds
+                && resource.data.adminIds.size() == 1
+                && (
+                  (request.resource.data.members.size() == 0 && request.resource.data.adminIds.size() == 0)
+                  || (request.resource.data.members.size() > 0 && request.resource.data.adminIds.size() == 1)
+                ))
+            )
           )
         );
 
       allow delete: if resource.data.type == 'group' && isChatAdmin(resource.data);
 
       // -----------------------------------------------------------------------
-      // Messages Subcollection (Text, Image, Video, Audio, Document, System)
+      // Messages Subcollection (Text, Image, Video, Audio, Document)
+      // System messages may only be written by trusted Cloud Functions (Admin SDK)
       // -----------------------------------------------------------------------
       match /messages/{messageId} {
         allow read: if isSignedIn()
@@ -297,9 +380,13 @@ service cloud.firestore {
         allow create: if isSignedIn()
           && request.auth.uid in getChat(chatId).data.members
           && isNotBlockedInPrivateChat(getChat(chatId).data)
+          && request.resource.data.keys().hasOnly([
+            'messageId', 'senderId', 'text', 'type', 'media',
+            'createdAt', 'editedAt', 'replyTo', 'deleted'
+          ])
           && request.resource.data.messageId == messageId
           && request.resource.data.senderId == request.auth.uid
-          && request.resource.data.type in ['text', 'image', 'video', 'audio', 'document', 'system']
+          && request.resource.data.type in ['text', 'image', 'video', 'audio', 'document']
           && request.resource.data.deleted == false
           && request.resource.data.editedAt == null
           && request.resource.data.createdAt is timestamp
@@ -315,11 +402,7 @@ service cloud.firestore {
               && request.resource.data.text is string
               && request.resource.data.text.size() <= 4000
               && hasNoBase64Payload(request.resource.data.text)
-              && isValidMediaMetadata(request.resource.data.media, request.resource.data.type)
-            ) || (
-              request.resource.data.type == 'system'
-              && isValidString(request.resource.data.text, 1, 500)
-              && hasNoBase64Payload(request.resource.data.text)
+              && isValidMediaMetadata(request.resource.data.media, request.resource.data.type, chatId, messageId)
             )
           );
 
@@ -327,6 +410,7 @@ service cloud.firestore {
           && request.auth.uid in getChat(chatId).data.members
           && resource.data.senderId == request.auth.uid
           && resource.data.deleted == false
+          && resource.data.type != 'system'
           && request.resource.data.messageId == resource.data.messageId
           && request.resource.data.senderId == resource.data.senderId
           && request.resource.data.type == resource.data.type
@@ -348,6 +432,7 @@ service cloud.firestore {
             )
           );
 
+        // Hard deletion is forbidden from clients; soft-delete or trusted Cloud Function only
         allow delete: if false;
       }
     }
