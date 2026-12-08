@@ -1,16 +1,34 @@
-import * as admin from 'firebase-admin';
+import { getApps, initializeApp, type App } from 'firebase-admin/app';
+import {
+  FieldValue,
+  Timestamp,
+  getFirestore,
+  type DocumentReference,
+  type Firestore,
+} from 'firebase-admin/firestore';
+import { getMessaging, type Messaging } from 'firebase-admin/messaging';
+import { getDatabase, type Database } from 'firebase-admin/database';
+import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions/v2';
 import { onDocumentCreated, onDocumentDeleted } from 'firebase-functions/v2/firestore';
 import { onValueWritten } from 'firebase-functions/v2/database';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 
-if (admin.apps.length === 0) {
-  admin.initializeApp();
+function ensureAdminApp(): App {
+  return getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp();
 }
 
-const firestore = admin.firestore();
-const messaging = admin.messaging();
-const rtdb = admin.database();
+function getDb(): Firestore {
+  return getFirestore(ensureAdminApp());
+}
+
+function getFcm(): Messaging {
+  return getMessaging(ensureAdminApp());
+}
+
+function getRtdb(): Database {
+  return getDatabase(ensureAdminApp());
+}
 
 // Enforce App Check in production deployments (set ENFORCE_APP_CHECK=true in cloud env;
 // left false in local Emulator Suite so emulator automated tests execute cleanly).
@@ -86,7 +104,7 @@ export function buildNotificationBody(message: MessageData): string {
 }
 
 export interface EligibleDeviceToken {
-  ref: admin.firestore.DocumentReference;
+  ref: DocumentReference;
   token: string;
   uid: string;
 }
@@ -104,6 +122,7 @@ export async function resolveEligibleRecipientTokens(
   chat: ChatData,
   senderId: string,
 ): Promise<EligibleDeviceToken[]> {
+  const firestore = getDb();
   const recipients = (chat.members ?? []).filter((uid) => uid !== senderId);
   if (recipients.length === 0) return [];
 
@@ -158,7 +177,7 @@ export async function pruneInvalidDeviceTokens(
   tokenRecords: EligibleDeviceToken[],
   responses: Array<{ success: boolean; error?: { code?: string } }>,
 ): Promise<number> {
-  const staleRefs: admin.firestore.DocumentReference[] = [];
+  const staleRefs: DocumentReference[] = [];
   responses.forEach((result, idx) => {
     if (!result.success && isStaleTokenErrorCode(result.error?.code)) {
       const record = tokenRecords[idx];
@@ -168,7 +187,7 @@ export async function pruneInvalidDeviceTokens(
 
   if (staleRefs.length === 0) return 0;
 
-  const batch = firestore.batch();
+  const batch = getDb().batch();
   staleRefs.forEach((ref) => batch.delete(ref));
   await batch.commit();
   return staleRefs.length;
@@ -190,6 +209,8 @@ export const onMessageCreated = onDocumentCreated(
     const message = snap.data() as MessageData;
     if (message.deleted || message.type === 'system') return;
 
+    const firestore = getDb();
+    const messaging = getFcm();
     const chatSnap = await firestore.doc(`chats/${chatId}`).get();
     if (!chatSnap.exists) {
       logger.warn('Chat document missing for message notification', { chatId, messageId });
@@ -277,7 +298,7 @@ export const onPresenceChanged = onValueWritten(
     const uid = event.params.uid;
     const afterVal = event.data.after.val() as MultiDevicePresenceData | null;
 
-    const userRef = firestore.doc(`users/${uid}`);
+    const userRef = getDb().doc(`users/${uid}`);
     const userSnap = await userRef.get();
     if (!userSnap.exists) return;
 
@@ -288,8 +309,8 @@ export const onPresenceChanged = onValueWritten(
 
     await userRef.update({
       isOnline,
-      lastSeen: admin.firestore.Timestamp.fromMillis(lastSeenMillis),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastSeen: Timestamp.fromMillis(lastSeenMillis),
+      updatedAt: FieldValue.serverTimestamp(),
     });
   },
 );
@@ -305,8 +326,9 @@ export const onUserDeleted = onDocumentDeleted(
   async (event) => {
     const uid = event.params.uid;
     const deletedProfile = event.data?.data();
+    const firestore = getDb();
 
-    await rtdb.ref(`/presence/${uid}`).remove();
+    await getRtdb().ref(`/presence/${uid}`).remove();
 
     const usernameLower = deletedProfile?.usernameLower;
     if (typeof usernameLower === 'string' && usernameLower.length > 0) {
@@ -363,6 +385,7 @@ export const manageGroupAction = onCall<ManageGroupPayload>(
       throw new HttpsError('invalid-argument', 'chatId and action are required.');
     }
 
+    const firestore = getDb();
     const chatRef = firestore.doc(`chats/${chatId}`);
 
     const result = await firestore.runTransaction(async (tx) => {
@@ -453,7 +476,7 @@ export const manageGroupAction = onCall<ManageGroupPayload>(
         }
       }
 
-      const now = admin.firestore.FieldValue.serverTimestamp();
+      const now = FieldValue.serverTimestamp();
       tx.update(chatRef, {
         members: nextMembers,
         adminIds: nextAdmins,
@@ -483,9 +506,9 @@ export const manageGroupAction = onCall<ManageGroupPayload>(
       rtdbMap[uid] = true;
     });
     if (result.members.length > 0) {
-      await rtdb.ref(`chatMembers/${chatId}`).set(rtdbMap);
+      await getRtdb().ref(`chatMembers/${chatId}`).set(rtdbMap);
     } else {
-      await rtdb.ref(`chatMembers/${chatId}`).remove();
+      await getRtdb().ref(`chatMembers/${chatId}`).remove();
     }
 
     return { ok: true, ...result };
@@ -511,6 +534,7 @@ export const deleteMessageSecure = onCall<{ chatId?: string; messageId?: string 
       throw new HttpsError('invalid-argument', 'chatId and messageId are required.');
     }
 
+    const firestore = getDb();
     const chatRef = firestore.doc(`chats/${chatId}`);
     const msgRef = chatRef.collection('messages').doc(messageId);
 
@@ -536,7 +560,7 @@ export const deleteMessageSecure = onCall<{ chatId?: string; messageId?: string 
       );
     }
 
-    const now = admin.firestore.FieldValue.serverTimestamp();
+    const now = FieldValue.serverTimestamp();
     await msgRef.update({
       deleted: true,
       text: '',
@@ -561,7 +585,7 @@ export const deleteMessageSecure = onCall<{ chatId?: string; messageId?: string 
     const storagePath = message.media?.storagePath;
     if (storagePath && storagePath.startsWith(`chats/${chatId}/`)) {
       try {
-        await admin.storage().bucket().file(storagePath).delete({ ignoreNotFound: true });
+        await getStorage(ensureAdminApp()).bucket().file(storagePath).delete({ ignoreNotFound: true });
       } catch (err) {
         logger.warn('Storage attachment cleanup skipped', { storagePath, err });
       }
@@ -594,6 +618,7 @@ export const reserveUsernameSecure = onCall<{ username?: string }>(
     }
     const nextLower = rawUsername.toLowerCase();
 
+    const firestore = getDb();
     await firestore.runTransaction(async (tx) => {
       const userRef = firestore.doc(`users/${uid}`);
       const nextRef = firestore.doc(`usernames/${nextLower}`);
@@ -608,7 +633,7 @@ export const reserveUsernameSecure = onCall<{ username?: string }>(
       }
 
       const prevLower = userSnap.data()?.usernameLower as string | undefined;
-      const now = admin.firestore.FieldValue.serverTimestamp();
+      const now = FieldValue.serverTimestamp();
 
       if (prevLower && prevLower !== nextLower) {
         tx.delete(firestore.doc(`usernames/${prevLower}`));
