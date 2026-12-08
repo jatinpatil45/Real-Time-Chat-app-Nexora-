@@ -319,7 +319,7 @@ describe('Firestore Security Rules', () => {
     );
     await assertFails(
       updateDoc(doc(aliceDb, `chats/${chatId}`), {
-        'readCursors.bob': now,
+        'readCursors.bob': Timestamp.fromMillis(now.toMillis() + 5000),
       }),
     );
 

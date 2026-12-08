@@ -98,28 +98,28 @@ service firebase.storage {
     // -------------------------------------------------------------------------
     match /chats/{chatId}/images/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create: if isChatParticipant(chatId) && isChatImage();
+      allow create: if resource == null && isChatParticipant(chatId) && isChatImage();
       allow update: if false;
       allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/videos/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create: if isChatParticipant(chatId) && isChatVideo();
+      allow create: if resource == null && isChatParticipant(chatId) && isChatVideo();
       allow update: if false;
       allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/audio/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create: if isChatParticipant(chatId) && isChatAudio();
+      allow create: if resource == null && isChatParticipant(chatId) && isChatAudio();
       allow update: if false;
       allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
 
     match /chats/{chatId}/documents/{messageId}/{fileName} {
       allow read: if isChatParticipant(chatId);
-      allow create: if isChatParticipant(chatId) && isChatDocument();
+      allow create: if resource == null && isChatParticipant(chatId) && isChatDocument();
       allow update: if false;
       allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
     }
