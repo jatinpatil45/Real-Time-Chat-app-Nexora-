@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { AlertCircle, AtSign, Eye, EyeOff, Lock, Mail, Moon, Sun, User } from 'lucide-react';
 import { Badge, Button, Input, NexoraLogo } from '../design-system/components';
+import { AuthDivider, GoogleAuthButton } from '../components/GoogleAuthButton';
 import { useTheme } from '../design-system/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
 import {
+  continueWithGoogle,
   mapFirebaseError,
   registerUser,
   validateDisplayName,
@@ -30,6 +32,20 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+
+  const handleGoogleSignUp = async () => {
+    setFormError(null);
+    setGoogleLoading(true);
+    try {
+      await continueWithGoogle();
+      onNavigate('messages');
+    } catch (err) {
+      setFormError(mapFirebaseError(err));
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -103,9 +119,17 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               Create your account
             </h1>
             <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-              Reserve your unique NEXORA handle across Web and Android.
+              Continue with Google or register with email—we&apos;ll send a verification mail to confirm your address.
             </p>
           </div>
+
+          <GoogleAuthButton
+            onClick={handleGoogleSignUp}
+            loading={googleLoading}
+            disabled={submitting}
+          />
+
+          <AuthDivider text="or register with email" />
 
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <Input
@@ -196,7 +220,13 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ onNavigate }) =>
               </div>
             )}
 
-            <Button type="submit" variant="primary" size="lg" fullWidth disabled={submitting}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={submitting || googleLoading}
+            >
               {submitting ? 'Creating account...' : 'Create Account'}
             </Button>
           </form>

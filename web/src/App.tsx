@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ThemeProvider } from './design-system/ThemeContext';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { NexoraLogo } from './design-system/components';
@@ -6,10 +6,12 @@ import { useAppRoute } from './navigation/useAppRoute';
 import { AppShell } from './layout/AppShell';
 import { LoginScreen } from './screens/LoginScreen';
 import { RegisterScreen } from './screens/RegisterScreen';
+import { VerifyEmailScreen } from './screens/VerifyEmailScreen';
 
 const NexoraRouter: React.FC = () => {
   const { route, navigate } = useAppRoute();
-  const { user, loading } = useAuth();
+  const { user, loading, emailVerified } = useAuth();
+  const [verifyDismissedForUid, setVerifyDismissedForUid] = useState<string | null>(null);
 
   const isAuthRoute = route.section === 'login' || route.section === 'register';
 
@@ -53,6 +55,14 @@ const NexoraRouter: React.FC = () => {
 
   if (isAuthRoute) {
     return null;
+  }
+
+  if (!emailVerified && verifyDismissedForUid !== user.uid) {
+    return (
+      <VerifyEmailScreen
+        onContinueUnverified={() => setVerifyDismissedForUid(user.uid)}
+      />
+    );
   }
 
   return <AppShell route={route} onNavigate={navigate} />;

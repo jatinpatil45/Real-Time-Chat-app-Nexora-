@@ -103,6 +103,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return verified;
   }, []);
 
+  // Automatically sync emailVerified state on load and tab focus for unverified sessions
+  // (so returning from the Firebase verification link unlocks immediately without manual refresh)
+  useEffect(() => {
+    if (!user || emailVerified) return undefined;
+
+    const checkSilently = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshVerificationStatus().catch(() => {});
+    };
+
+    checkSilently();
+    window.addEventListener('focus', checkSilently);
+    document.addEventListener('visibilitychange', checkSilently);
+    return () => {
+      window.removeEventListener('focus', checkSilently);
+      document.removeEventListener('visibilitychange', checkSilently);
+    };
+  }, [user, emailVerified, refreshVerificationStatus]);
+
   const logout = useCallback(async () => {
     const currentUid = user?.uid;
     if (stopPresenceRef.current) {

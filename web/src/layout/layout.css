@@ -81,12 +81,90 @@
   border-top: 1px solid var(--nx-border);
 }
 
+/* Main Workspace Column (Optional Verification Banner + Columns 2 & 3) */
+.nx-main-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.nx-verify-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 18px;
+  background-color: var(--nx-brand-container);
+  border-bottom: 1px solid var(--nx-border);
+  color: var(--nx-text-primary);
+  font-size: 13px;
+}
+
+.nx-verify-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nx-text-primary);
+}
+
+.nx-verify-banner-text svg {
+  color: var(--nx-brand);
+}
+
+.nx-verify-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nx-verify-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--nx-radius-md);
+  border: 1px solid var(--nx-border);
+  background-color: var(--nx-bg-panel);
+  color: var(--nx-text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color var(--nx-transition), border-color var(--nx-transition);
+}
+
+.nx-verify-banner-btn:hover:not(:disabled) {
+  background-color: var(--nx-bg-hover);
+}
+
+.nx-verify-banner-btn-primary {
+  background-color: var(--nx-brand);
+  border-color: var(--nx-brand);
+  color: #ffffff;
+}
+
+.nx-verify-banner-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background-color: var(--nx-brand);
+}
+
+.nx-verify-banner-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Main Workspace Container (Columns 2 & 3 or Full View) */
 .nx-workspace {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
-  height: 100%;
   overflow: hidden;
 }
 
@@ -295,6 +373,59 @@
   gap: 20px;
 }
 
+.nx-google-btn {
+  width: 100%;
+  height: 44px;
+  padding: 0 16px;
+  border-radius: var(--nx-radius-md);
+  border: 1px solid var(--nx-border);
+  background-color: var(--nx-bg-elevated);
+  color: var(--nx-text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: background-color var(--nx-transition), border-color var(--nx-transition),
+    transform 120ms ease;
+}
+
+.nx-google-btn:hover:not(:disabled) {
+  background-color: var(--nx-bg-hover);
+  border-color: var(--nx-brand);
+}
+
+.nx-google-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.nx-google-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.nx-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--nx-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.nx-auth-divider-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--nx-border);
+}
+
+.nx-auth-divider-text {
+  white-space: nowrap;
+}
+
 /* ============================================================================
  * Tablet Breakpoint (768px - 1099px): Compact Left Navigation Rail
  * ============================================================================ */
@@ -344,12 +475,20 @@
     display: none;
   }
 
+  .nx-main-column {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+  }
+
   .nx-workspace {
-    height: calc(100vh - 68px);
+    flex: 1;
+    min-height: 0;
+    height: auto;
   }
 
   .nx-workspace[data-mobile-thread-open='true'] {
-    height: 100vh;
+    height: 100%;
   }
 
   .nx-chatlist-panel {

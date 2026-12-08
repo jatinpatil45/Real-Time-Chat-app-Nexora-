@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, MessageSquare, MessageSquarePlus, Settings, User, Users, X } from 'lucide-react';
+import {
+  Bell,
+  MailWarning,
+  MessageSquare,
+  MessageSquarePlus,
+  RefreshCw,
+  Send,
+  Settings,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
 import { Button } from '../design-system/components';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { ChatListPanel } from '../components/ChatListPanel';
@@ -9,6 +20,7 @@ import { ContactsScreen } from '../screens/ContactsScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { useAuth } from '../auth/AuthContext';
+import { mapFirebaseError, resendEmailVerification } from '../firebase/authService';
 import {
   subscribeForegroundMessages,
   subscribeServiceWorkerNavigation,
@@ -39,12 +51,42 @@ const MOBILE_TABS: Array<{
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
-  const { user, profile } = useAuth();
+  const { user, profile, emailVerified, refreshVerificationStatus } = useAuth();
   const currentUid = user?.uid ?? '';
   const currentUserName = profile?.displayName || user?.displayName || 'You';
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [incomingToast, setIncomingToast] = useState<IncomingToast | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const handleBannerResend = async () => {
+    setVerifyBusy(true);
+    setVerifyFeedback(null);
+    try {
+      await resendEmailVerification();
+      setVerifyFeedback(`Verification mail sent to ${user?.email ?? 'your email'}.`);
+    } catch (err) {
+      setVerifyFeedback(mapFirebaseError(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleBannerRefresh = async () => {
+    setVerifyBusy(true);
+    setVerifyFeedback(null);
+    try {
+      const ok = await refreshVerificationStatus();
+      if (!ok) {
+        setVerifyFeedback('Not verified yet—open the link in your inbox first.');
+      }
+    } catch (err) {
+      setVerifyFeedback(mapFirebaseError(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const {
     chats,
@@ -113,10 +155,46 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
         onNavigate={(section) => onNavigate(section, null)}
       />
 
-      <div
-        className="nx-workspace"
-        data-mobile-thread-open={isMobileThreadOpen ? 'true' : 'false'}
-      >
+      <div className="nx-main-column">
+        {user && !emailVerified && (
+          <div className="nx-verify-banner" role="status">
+            <div className="nx-verify-banner-text">
+              <MailWarning size={16} style={{ flexShrink: 0 }} />
+              <span>
+                {verifyFeedback ?? (
+                  <>
+                    Verify your email (<strong>{user.email}</strong>) to secure your account.
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="nx-verify-banner-actions">
+              <button
+                type="button"
+                className="nx-verify-banner-btn"
+                disabled={verifyBusy}
+                onClick={handleBannerResend}
+              >
+                <Send size={13} />
+                <span>Resend mail</span>
+              </button>
+              <button
+                type="button"
+                className="nx-verify-banner-btn nx-verify-banner-btn-primary"
+                disabled={verifyBusy}
+                onClick={handleBannerRefresh}
+              >
+                <RefreshCw size={13} />
+                <span>I&apos;ve verified</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          className="nx-workspace"
+          data-mobile-thread-open={isMobileThreadOpen ? 'true' : 'false'}
+        >
         {route.section === 'messages' && (
           <>
             <ChatListPanel
@@ -199,6 +277,7 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
             onNavigate={(section) => onNavigate(section, null)}
           />
         )}
+        </div>
       </div>
 
       <nav

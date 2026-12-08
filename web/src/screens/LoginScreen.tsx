@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun } from 'lucide-react';
 import { Badge, Button, Input, NexoraLogo } from '../design-system/components';
+import { AuthDivider, GoogleAuthButton } from '../components/GoogleAuthButton';
 import { useTheme } from '../design-system/ThemeContext';
 import { useAuth } from '../auth/AuthContext';
 import {
+  continueWithGoogle,
   loginUser,
   mapFirebaseError,
   requestPasswordReset,
@@ -27,6 +29,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
   const [passwordError, setPasswordError] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   // Password reset mode
   const [resetMode, setResetMode] = useState(false);
@@ -53,6 +56,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
       setFormError(mapFirebaseError(err));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setFormError(null);
+    setGoogleLoading(true);
+    try {
+      await continueWithGoogle();
+      onNavigate('messages');
+    } catch (err) {
+      setFormError(mapFirebaseError(err));
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -114,9 +130,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
                   Welcome back
                 </h1>
                 <p style={{ margin: '6px 0 0', color: 'var(--nx-text-secondary)', fontSize: 14 }}>
-                  Sign in with your NEXORA email and password.
+                  Sign in with Google or your NEXORA email and password.
                 </p>
               </div>
+
+              <GoogleAuthButton
+                onClick={handleGoogleLogin}
+                loading={googleLoading}
+                disabled={submitting}
+              />
+
+              <AuthDivider text="or continue with email" />
 
               <form
                 onSubmit={handleLogin}
@@ -200,7 +224,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onNavigate }) => {
                   </div>
                 )}
 
-                <Button type="submit" variant="primary" size="lg" fullWidth disabled={submitting}>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  disabled={submitting || googleLoading}
+                >
                   {submitting ? 'Signing in...' : 'Sign In'}
                 </Button>
               </form>

@@ -2,12 +2,15 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
+  GoogleAuthProvider,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
+  type ActionCodeSettings,
   type User,
 } from 'firebase/auth';
 import {
@@ -99,9 +102,19 @@ export function mapFirebaseError(error: unknown): string {
       return 'Network error. If running locally, make sure the Firebase Emulator Suite is running (npm run emulators:start).';
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      return 'Firebase Authentication is not enabled yet. In Firebase Console -> Authentication -> Sign-in method, click Get Started and enable Email/Password.';
-    case 'auth/unauthorized-domain':
-      return 'This domain is not authorized in Firebase Authentication. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.';
+      return 'This sign-in provider is not enabled yet. In Firebase Console -> Authentication -> Sign-in method, enable Email/Password and Google.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not authorized in Firebase Authentication. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    }
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in window was closed before completing. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Google sign-in popup was blocked by your browser. Allow popups for this site and try again.';
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in request was cancelled. Please try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method. Sign in with your email and password instead.';
     case 'storage/unauthorized':
       return 'Upload rejected by Storage security rules (check image type and 5 MB limit).';
     case 'storage/bucket-not-found':
@@ -109,6 +122,186 @@ export function mapFirebaseError(error: unknown): string {
       return 'Firebase Storage bucket is not provisioned in the cloud (requires Blaze plan) or the Storage Emulator is not running.';
     default:
       return error instanceof Error ? error.message : 'An unexpected authentication error occurred.';
+  }
+}
+
+export interface VerificationEmailState {
+  sentAt: number | null;
+  email: string | null;
+  error: string | null;
+}
+
+let verificationEmailState: VerificationEmailState = {
+  sentAt: null,
+  email: null,
+  error: null,
+};
+const verificationListeners = new Set<(state: VerificationEmailState) => void>();
+
+function updateVerificationEmailState(next: VerificationEmailState): void {
+  verificationEmailState = next;
+  verificationListeners.forEach((listener) => listener(next));
+}
+
+export function getVerificationEmailState(): VerificationEmailState {
+  return verificationEmailState;
+}
+
+export function subscribeVerificationEmailState(
+  listener: (state: VerificationEmailState) => void,
+): () => void {
+  verificationListeners.add(listener);
+  return () => {
+    verificationListeners.delete(listener);
+  };
+}
+
+function getVerificationActionCodeSettings(): ActionCodeSettings | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const origin = window.location.origin;
+  if (!/^https?:\/\/.+/.test(origin)) return undefined;
+  return {
+    url: origin,
+    handleCodeInApp: false,
+  };
+}
+
+async function sendVerificationEmailSafe(targetUser: User): Promise<void> {
+  const settings = getVerificationActionCodeSettings();
+  try {
+    if (settings) {
+      await sendEmailVerification(targetUser, settings);
+    } else {
+      await sendEmailVerification(targetUser);
+    }
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      settings &&
+      (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri')
+    ) {
+      await sendEmailVerification(targetUser);
+    } else {
+      throw err;
+    }
+  }
+  updateVerificationEmailState({
+    sentAt: Date.now(),
+    email: targetUser.email ?? null,
+    error: null,
+  });
+}
+
+function buildBaseUsernameFromGoogleUser(user: User): string {
+  const seed = user.email?.split('@')[0] || user.displayName || 'nexora_user';
+  const cleaned = seed
+    .toLowerCase()
+    .replace(/[^a-z0-9_.]/g, '_')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[_.]+|[_.]+$/g, '');
+  if (cleaned.length >= 3) {
+    return cleaned.slice(0, 24);
+  }
+  const safeUid = user.uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'member';
+  return `user_${safeUid}`;
+}
+
+async function ensureGoogleUserProfile(googleUser: User): Promise<void> {
+  const userRef = doc(db, 'users', googleUser.uid);
+  const existingSnap = await getDoc(userRef);
+
+  const safePhotoUrl =
+    googleUser.photoURL &&
+    /^https?:\/\/.+/.test(googleUser.photoURL) &&
+    googleUser.photoURL.length <= 2048
+      ? googleUser.photoURL
+      : null;
+
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data();
+    const updatePayload: Record<string, unknown> = {
+      isOnline: true,
+      lastSeen: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (!existingData.photoUrl && safePhotoUrl) {
+      updatePayload.photoUrl = safePhotoUrl;
+    }
+    await updateDoc(userRef, updatePayload);
+    return;
+  }
+
+  const rawName = (
+    googleUser.displayName ||
+    googleUser.email?.split('@')[0] ||
+    'NEXORA User'
+  ).trim();
+  const displayName = rawName.slice(0, 80) || 'NEXORA User';
+  const email = (googleUser.email ?? `${googleUser.uid}@nexora.local`).trim();
+  const baseUsername = buildBaseUsernameFromGoogleUser(googleUser);
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    let candidate: string;
+    if (attempt === 0) {
+      candidate = baseUsername;
+    } else if (attempt < 7) {
+      const rand = Math.floor(1000 + Math.random() * 9000);
+      candidate = `${baseUsername.slice(0, 25)}_${rand}`;
+    } else {
+      const safeUid = googleUser.uid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+      candidate = `nx_${safeUid || Date.now().toString(36)}`;
+    }
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const currentUserSnap = await tx.get(userRef);
+        if (currentUserSnap.exists()) {
+          return;
+        }
+
+        const usernameRef = doc(db, 'usernames', candidate);
+        const usernameSnap = await tx.get(usernameRef);
+        if (usernameSnap.exists()) {
+          throw new Error('USERNAME_TAKEN');
+        }
+
+        const now = serverTimestamp();
+        tx.set(usernameRef, {
+          uid: googleUser.uid,
+          username: candidate,
+          usernameLower: candidate,
+          createdAt: now,
+        });
+
+        tx.set(userRef, {
+          uid: googleUser.uid,
+          username: candidate,
+          usernameLower: candidate,
+          displayName,
+          email,
+          photoUrl: safePhotoUrl,
+          bio: '',
+          isOnline: true,
+          settings: {
+            readReceipts: true,
+            lastSeenVisibility: 'everyone',
+            notificationsEnabled: true,
+          },
+          createdAt: now,
+          updatedAt: now,
+          lastSeen: now,
+        });
+      });
+      return;
+    } catch (err) {
+      if (err instanceof Error && err.message === 'USERNAME_TAKEN' && attempt < 7) {
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
@@ -191,12 +384,45 @@ export async function registerUser(params: RegisterParams): Promise<User> {
   await updateProfile(createdUser, { displayName });
 
   try {
-    await sendEmailVerification(createdUser);
-  } catch {
-    // Verification link sending should not block completed account creation
+    await sendVerificationEmailSafe(createdUser);
+  } catch (err) {
+    // Verification link sending should not roll back completed account creation,
+    // but surface the exact reason on the verification screen so the user can retry.
+    updateVerificationEmailState({
+      sentAt: null,
+      email: createdUser.email ?? email,
+      error: mapFirebaseError(err),
+    });
   }
 
   return createdUser;
+}
+
+/**
+ * Signs in or registers a user via Google OAuth popup (Firebase GoogleAuthProvider)
+ * and atomically provisions users/{uid} + unique usernames/{usernameLower} on first login.
+ */
+export async function continueWithGoogle(): Promise<User> {
+  await setPersistence(auth, browserLocalPersistence);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  const credential = await signInWithPopup(auth, provider);
+  try {
+    await ensureGoogleUserProfile(credential.user);
+  } catch (profileErr) {
+    try {
+      const checkSnap = await getDoc(doc(db, 'users', credential.user.uid));
+      if (!checkSnap.exists()) {
+        await signOut(auth);
+      }
+    } catch {
+      await signOut(auth);
+    }
+    throw profileErr;
+  }
+  updateVerificationEmailState({ sentAt: null, email: null, error: null });
+  return credential.user;
 }
 
 export async function loginUser(email: string, password: string): Promise<User> {
@@ -238,6 +464,7 @@ export async function logoutUser(): Promise<void> {
       // Proceed with signOut even if offline
     }
   }
+  updateVerificationEmailState({ sentAt: null, email: null, error: null });
   await signOut(auth);
 }
 
@@ -254,7 +481,7 @@ export async function resendEmailVerification(): Promise<void> {
   if (!auth.currentUser) {
     throw new Error('You must be signed in to resend verification.');
   }
-  await sendEmailVerification(auth.currentUser);
+  await sendVerificationEmailSafe(auth.currentUser);
 }
 
 export async function reloadCurrentUser(): Promise<User | null> {
