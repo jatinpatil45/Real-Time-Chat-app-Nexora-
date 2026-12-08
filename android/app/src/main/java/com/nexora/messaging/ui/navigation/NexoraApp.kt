@@ -1,5 +1,10 @@
 package com.nexora.messaging.ui.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,12 +31,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -42,6 +51,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.nexora.messaging.auth.AuthViewModel
 import com.nexora.messaging.chat.ChatListViewModel
+import com.nexora.messaging.firebase.PushNotificationManager
+import com.nexora.messaging.firebase.RegisteredDevice
 import com.nexora.messaging.ui.components.NexoraLogo
 import com.nexora.messaging.ui.screens.ChatListScreen
 import com.nexora.messaging.ui.screens.ContactsScreen
@@ -55,6 +66,7 @@ import com.nexora.messaging.ui.screens.SettingsScreen
 import com.nexora.messaging.ui.theme.NexoraTheme
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 import com.nexora.messaging.ui.theme.ThemeMode
+import kotlinx.coroutines.launch
 
 object NexoraRoutes {
     const val LOGIN = "login"
@@ -86,16 +98,53 @@ private val BottomTabs = listOf(
 
 @Composable
 fun NexoraApp(
+    pendingChatId: String? = null,
+    onConsumePendingChatId: () -> Unit = {},
     authViewModel: AuthViewModel = viewModel(),
     chatListViewModel: ChatListViewModel = viewModel()
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
     val authState by authViewModel.uiState.collectAsState()
     val chatListState by chatListViewModel.uiState.collectAsState()
+    var registeredDevices by remember { mutableStateOf<List<RegisteredDevice>>(emptyList()) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully; token sync runs regardless */ }
 
     val currentUid = authState.firebaseUser?.uid
     LaunchedEffect(currentUid) {
         chatListViewModel.bindUser(currentUid)
+        if (currentUid != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            launch {
+                runCatching { PushNotificationManager.registerDeviceToken(context, currentUid) }
+            }
+            PushNotificationManager.observeUserDevices(currentUid).collect { list ->
+                registeredDevices = list
+            }
+        } else {
+            registeredDevices = emptyList()
+        }
+    }
+
+    val performLogout: () -> Unit = {
+        scope.launch {
+            if (currentUid != null) {
+                runCatching { PushNotificationManager.unregisterCurrentDevice(context, currentUid) }
+            }
+            authViewModel.logout()
+        }
     }
 
     NexoraTheme(themeMode = themeMode) {
@@ -166,6 +215,16 @@ fun NexoraApp(
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
+
+        // Open the exact conversation when a push notification is tapped (cold or warm start)
+        LaunchedEffect(pendingChatId, uid) {
+            if (!pendingChatId.isNullOrBlank()) {
+                navController.navigate(NexoraRoutes.conversation(pendingChatId)) {
+                    launchSingleTop = true
+                }
+                onConsumePendingChatId()
+            }
+        }
 
         val showBottomBar = currentRoute in setOf(
             NexoraRoutes.CHATS,
@@ -322,7 +381,7 @@ fun NexoraApp(
                             },
                             onResendVerification = { authViewModel.resendVerificationEmail() },
                             onRefreshVerification = { authViewModel.refreshEmailVerification() },
-                            onLogout = { authViewModel.logout() }
+                            onLogout = performLogout
                         )
                     }
 
@@ -331,10 +390,16 @@ fun NexoraApp(
                             uiState = authState,
                             blockedUids = chatListState.blockedUids,
                             peersByUid = chatListState.peersByUid,
+                            registeredDevices = registeredDevices,
                             onUnblockUser = { targetUid -> chatListViewModel.unblockUser(targetUid) },
+                            onRemoveDevice = { deviceId ->
+                                scope.launch {
+                                    runCatching { PushNotificationManager.removeDevice(uid, deviceId) }
+                                }
+                            },
                             themeMode = themeMode,
                             onThemeModeChange = { themeMode = it },
-                            onLogout = { authViewModel.logout() }
+                            onLogout = performLogout
                         )
                     }
                 }

@@ -166,7 +166,11 @@ fun ConversationScreen(
     }
 
     DisposableEffect(chatId, currentUid) {
+        com.nexora.messaging.firebase.ActiveChatTracker.currentChatId = chatId
         onDispose {
+            if (com.nexora.messaging.firebase.ActiveChatTracker.currentChatId == chatId) {
+                com.nexora.messaging.firebase.ActiveChatTracker.currentChatId = null
+            }
             conversationViewModel.clearTyping(currentUid, currentUserName)
         }
     }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -18,8 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,33 +35,48 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.nexora.messaging.BuildConfig
 import com.nexora.messaging.auth.AuthUiState
 import com.nexora.messaging.auth.UserProfile
+import com.nexora.messaging.firebase.PushNotificationManager
+import com.nexora.messaging.firebase.RegisteredDevice
 import com.nexora.messaging.ui.components.NexoraAvatar
 import com.nexora.messaging.ui.components.NexoraDangerButton
 import com.nexora.messaging.ui.components.NexoraSecondaryButton
+import com.nexora.messaging.ui.components.NexoraStatusBanner
 import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 import com.nexora.messaging.ui.theme.ThemeMode
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     uiState: AuthUiState,
     blockedUids: Set<String>,
     peersByUid: Map<String, UserProfile>,
+    registeredDevices: List<RegisteredDevice>,
     onUnblockUser: (String) -> Unit,
+    onRemoveDevice: (String) -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     onLogout: () -> Unit
 ) {
     val colors = NexoraThemeDefaults.colors
-    var readReceipts by remember { mutableStateOf(true) }
-    var onlinePresence by remember { mutableStateOf(true) }
-    var pushNotifications by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uid = uiState.firebaseUser?.uid
+    val currentDeviceId = remember { PushNotificationManager.getOrCreateDeviceId(context) }
+
+    val readReceipts = uiState.profile?.readReceiptsEnabled ?: true
+    val pushNotifications = uiState.profile?.notificationsEnabled ?: true
+    var pushStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isRefreshingToken by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -135,6 +154,154 @@ fun SettingsScreen(
             }
         }
 
+        // Privacy & Push Notifications (Persisted to Firestore)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = colors.bgPanel,
+            border = BorderStroke(1.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Privacy & Notifications",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+
+                SettingToggleRow(
+                    title = "Read Receipts",
+                    subtitle = "Efficient per-user read cursors across platforms",
+                    checked = readReceipts,
+                    onCheckedChange = { next ->
+                        if (uid != null) {
+                            scope.launch {
+                                runCatching {
+                                    PushNotificationManager.updateUserNotificationSettings(
+                                        context = context,
+                                        uid = uid,
+                                        readReceipts = next,
+                                        notificationsEnabled = pushNotifications
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider(color = colors.border)
+                SettingToggleRow(
+                    title = "Push Notifications (FCM)",
+                    subtitle = "Receive alerts on unmuted chats via NexoraMessagingService",
+                    checked = pushNotifications,
+                    onCheckedChange = { next ->
+                        if (uid != null) {
+                            scope.launch {
+                                runCatching {
+                                    PushNotificationManager.updateUserNotificationSettings(
+                                        context = context,
+                                        uid = uid,
+                                        readReceipts = readReceipts,
+                                        notificationsEnabled = next
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+
+                if (pushStatusMessage != null) {
+                    NexoraStatusBanner(message = pushStatusMessage!!, isError = false)
+                }
+
+                NexoraSecondaryButton(
+                    text = if (isRefreshingToken) "Registering FCM Token..." else "Refresh Device Push Token",
+                    enabled = !isRefreshingToken && uid != null,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (uid == null) return@NexoraSecondaryButton
+                        scope.launch {
+                            isRefreshingToken = true
+                            val token = runCatching {
+                                PushNotificationManager.registerDeviceToken(context, uid)
+                            }.getOrNull()
+                            isRefreshingToken = false
+                            pushStatusMessage = if (token != null) {
+                                "Android FCM device token registered for multi-device notifications."
+                            } else {
+                                "FCM token unavailable on this device (requires Google Play Services / network)."
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        // Multi-Device Registered Push Devices
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = colors.bgPanel,
+            border = BorderStroke(1.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Registered Devices (${registeredDevices.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                if (registeredDevices.isEmpty()) {
+                    Text(
+                        text = "No push notification devices registered yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    registeredDevices.forEach { device ->
+                        val isCurrent = device.deviceId == currentDeviceId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (device.platform == "android") {
+                                    Icons.Outlined.Smartphone
+                                } else {
+                                    Icons.Outlined.Laptop
+                                },
+                                contentDescription = device.platform,
+                                tint = colors.brandPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = (if (device.platform == "android") "Android Device" else "Web Browser") +
+                                        if (isCurrent) " (This device)" else "",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "${device.deviceName.ifBlank { device.deviceId }} · " +
+                                        if (device.notificationsEnabled) "Enabled" else "Paused",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            NexoraSecondaryButton(
+                                text = "Remove",
+                                onClick = { onRemoveDevice(device.deviceId) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Blocked Users Management (synced across Web & Android)
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -196,7 +363,7 @@ fun SettingsScreen(
             }
         }
 
-        // Privacy & Notifications
+        // Security & App Check Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -205,33 +372,37 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Security & App Check",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                }
                 Text(
-                    text = "Privacy & Notifications",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "App Check Provider: " + if (BuildConfig.DEBUG) {
+                        "DebugAppCheckProviderFactory (Debug Build)"
+                    } else {
+                        "PlayIntegrityAppCheckProviderFactory (Release Build)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.textPrimary
                 )
-
-                SettingToggleRow(
-                    title = "Read Receipts",
-                    subtitle = "Efficient per-user read cursors across platforms",
-                    checked = readReceipts,
-                    onCheckedChange = { readReceipts = it }
-                )
-                HorizontalDivider(color = colors.border)
-                SettingToggleRow(
-                    title = "Online Presence",
-                    subtitle = "Multi-device Realtime Database presence with onDisconnect",
-                    checked = onlinePresence,
-                    onCheckedChange = { onlinePresence = it }
-                )
-                HorizontalDivider(color = colors.border)
-                SettingToggleRow(
-                    title = "Push Notifications (FCM)",
-                    subtitle = "Receive alerts via NexoraMessagingService",
-                    checked = pushNotifications,
-                    onCheckedChange = { pushNotifications = it }
+                Text(
+                    text = "Firestore, RTDB, and Storage security rules enforce identity, chat membership, group admin roles, and message immutability server-side.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
                 )
             }
         }

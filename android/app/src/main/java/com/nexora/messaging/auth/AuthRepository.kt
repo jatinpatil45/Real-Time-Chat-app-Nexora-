@@ -371,6 +371,7 @@ class AuthRepository(
 
     private fun DocumentSnapshot.toUserProfile(): UserProfile? {
         if (!exists()) return null
+        val settingsMap = get("settings") as? Map<*, *>
         return UserProfile(
             uid = getString("uid") ?: id,
             username = getString("username").orEmpty(),
@@ -379,6 +380,8 @@ class AuthRepository(
             email = getString("email").orEmpty(),
             photoUrl = getString("photoUrl"),
             bio = getString("bio").orEmpty(),
+            readReceiptsEnabled = (settingsMap?.get("readReceipts") as? Boolean) ?: true,
+            notificationsEnabled = (settingsMap?.get("notificationsEnabled") as? Boolean) ?: true,
             createdAtMillis = getTimestamp("createdAt")?.toDate()?.time,
             updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time,
             lastSeenMillis = getTimestamp("lastSeen")?.toDate()?.time

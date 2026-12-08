@@ -8,6 +8,8 @@ data class UserProfile(
     val email: String = "",
     val photoUrl: String? = null,
     val bio: String = "",
+    val readReceiptsEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
     val createdAtMillis: Long? = null,
     val updatedAtMillis: Long? = null,
     val lastSeenMillis: Long? = null
