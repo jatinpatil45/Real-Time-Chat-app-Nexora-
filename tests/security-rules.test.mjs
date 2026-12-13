@@ -296,6 +296,59 @@ describe('Firestore Security Rules', () => {
       }),
     );
     await assertFails(getDoc(doc(bobDb, 'users/alice/blocked/bob')));
+
+    // Per-chat wallpaper & clearedAt in chatPrefs: owner allowed, Base64 rejected, other user blocked
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'users/alice/chatPrefs/dm_alice_bob'), {
+        chatId: 'dm_alice_bob',
+        pinned: true,
+        archived: false,
+        muted: false,
+        wallpaperType: 'gradient',
+        wallpaperColor: 'aurora',
+        wallpaperImageUrl: null,
+        wallpaperUpdatedAt: now,
+        clearedAt: now,
+        updatedAt: now,
+      }),
+    );
+    await assertFails(
+      setDoc(doc(aliceDb, 'users/alice/chatPrefs/dm_alice_bob'), {
+        chatId: 'dm_alice_bob',
+        pinned: false,
+        archived: false,
+        muted: false,
+        wallpaperType: 'custom',
+        wallpaperColor: null,
+        wallpaperImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        wallpaperUpdatedAt: now,
+        updatedAt: now,
+      }),
+    );
+    await assertFails(getDoc(doc(bobDb, 'users/alice/chatPrefs/dm_alice_bob')));
+
+    // Safety reports: write-only from reporter, self-report blocked, client reads blocked
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'reports/rep_1'), {
+        reportId: 'rep_1',
+        reporterUid: 'alice',
+        reportedUid: 'bob',
+        chatId: 'dm_alice_bob',
+        reason: 'Spam messages in private chat',
+        createdAt: now,
+      }),
+    );
+    await assertFails(getDoc(doc(aliceDb, 'reports/rep_1')));
+    await assertFails(
+      setDoc(doc(aliceDb, 'reports/rep_self'), {
+        reportId: 'rep_self',
+        reporterUid: 'alice',
+        reportedUid: 'alice',
+        chatId: null,
+        reason: 'Self report invalid',
+        createdAt: now,
+      }),
+    );
   });
 
   it('prevents cursor spoofing, unauthorized message deletion, forged system messages, and bad media paths', async () => {
@@ -684,6 +737,25 @@ describe('Firebase Storage Security Rules', () => {
     await assertFails(
       uploadBytes(storageRef(aliceStorage, `chats/${chatId}/documents/m6/evil.exe`), sampleBytes, {
         contentType: 'application/x-msdownload',
+      }),
+    );
+
+    // Private chat wallpapers: owner-only upload/read, non-owner & invalid MIME rejected
+    await assertSucceeds(
+      uploadBytes(storageRef(aliceStorage, `wallpapers/alice/${chatId}/wp_1.jpg`), sampleBytes, {
+        contentType: 'image/jpeg',
+      }),
+    );
+    await assertSucceeds(getBytes(storageRef(aliceStorage, `wallpapers/alice/${chatId}/wp_1.jpg`)));
+    await assertFails(getBytes(storageRef(bobStorage, `wallpapers/alice/${chatId}/wp_1.jpg`)));
+    await assertFails(
+      uploadBytes(storageRef(bobStorage, `wallpapers/alice/${chatId}/wp_spoof.jpg`), sampleBytes, {
+        contentType: 'image/jpeg',
+      }),
+    );
+    await assertFails(
+      uploadBytes(storageRef(aliceStorage, `wallpapers/alice/${chatId}/wp_bad.pdf`), sampleBytes, {
+        contentType: 'application/pdf',
       }),
     );
   });
