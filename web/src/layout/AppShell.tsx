@@ -1,17 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   MailWarning,
+  Menu,
   MessageSquare,
   MessageSquarePlus,
+  Moon,
   RefreshCw,
   Send,
   Settings,
+  Sun,
   User,
   Users,
   X,
 } from 'lucide-react';
-import { Button } from '../design-system/components';
+import { Button, NexoraLogo } from '../design-system/components';
+import { useTheme } from '../design-system/ThemeContext';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { ChatListPanel } from '../components/ChatListPanel';
 import { ConversationPanel } from '../components/ConversationPanel';
@@ -52,13 +56,64 @@ const MOBILE_TABS: Array<{
 
 export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const { user, profile, emailVerified, refreshVerificationStatus } = useAuth();
+  const { resolvedTheme, toggleTheme } = useTheme();
   const currentUid = user?.uid ?? '';
   const currentUserName = profile?.displayName || user?.displayName || 'You';
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [incomingToast, setIncomingToast] = useState<IncomingToast | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('nexora_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
+
+  const handleToggleHamburger = useCallback(() => {
+    const isDesktop =
+      typeof window !== 'undefined' && window.matchMedia('(min-width: 1100px)').matches;
+    if (isDesktop) {
+      setSidebarCollapsed((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem('nexora_sidebar_collapsed', String(next));
+        } catch {
+          // ignore storage restrictions
+        }
+        return next;
+      });
+    } else {
+      setDrawerOpen((prev) => !prev);
+    }
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setDrawerOpen(false);
+  }, []);
+
+  // Close drawer on Escape key or when resizing up to desktop breakpoint
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+      }
+    };
+    const media = window.matchMedia('(min-width: 1100px)');
+    const onMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    media.addEventListener('change', onMediaChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      media.removeEventListener('change', onMediaChange);
+    };
+  }, [drawerOpen]);
 
   const handleBannerResend = async () => {
     setVerifyBusy(true);
@@ -149,13 +204,59 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
 
   return (
     <div className="nx-shell">
+      <div
+        className="nx-drawer-backdrop"
+        data-open={drawerOpen ? 'true' : 'false'}
+        onClick={handleCloseDrawer}
+        aria-hidden="true"
+      />
+
+      <div
+        className="nx-sidebar-rail-spacer"
+        data-active={drawerOpen ? 'true' : 'false'}
+        aria-hidden="true"
+      />
+
       <LeftSidebar
         activeSection={route.section}
         totalUnread={totalUnread}
+        collapsed={sidebarCollapsed}
+        drawerOpen={drawerOpen}
+        onToggleHamburger={handleToggleHamburger}
+        onCloseDrawer={handleCloseDrawer}
         onNavigate={(section) => onNavigate(section, null)}
       />
 
       <div className="nx-main-column">
+        <header
+          className="nx-mobile-topbar"
+          data-hidden={isMobileThreadOpen ? 'true' : 'false'}
+        >
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              className="nx-icon-btn nx-hamburger-btn"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Open navigation menu"
+              aria-expanded={drawerOpen}
+              aria-controls="nx-primary-sidebar"
+            >
+              <Menu size={21} />
+            </button>
+            <NexoraLogo size={28} showWordmark />
+          </div>
+
+          <button
+            type="button"
+            className="nx-icon-btn"
+            onClick={toggleTheme}
+            title={`Switch to ${resolvedTheme === 'dark' ? 'light' : 'dark'} theme`}
+            aria-label="Toggle Light or Dark theme"
+          >
+            {resolvedTheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+        </header>
+
         {user && !emailVerified && (
           <div className="nx-verify-banner" role="status">
             <div className="nx-verify-banner-text">

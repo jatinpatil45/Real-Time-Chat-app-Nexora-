@@ -7,6 +7,8 @@ import {
   Sun,
   Moon,
   LogOut,
+  Menu,
+  X,
 } from 'lucide-react';
 import { Avatar, Badge, NexoraLogo } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
@@ -16,6 +18,10 @@ import type { AppSection } from '../navigation/useAppRoute';
 interface LeftSidebarProps {
   activeSection: AppSection;
   totalUnread: number;
+  collapsed: boolean;
+  drawerOpen: boolean;
+  onToggleHamburger: () => void;
+  onCloseDrawer: () => void;
   onNavigate: (section: AppSection) => void;
 }
 
@@ -33,6 +39,10 @@ const NAV_ITEMS: Array<{
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   activeSection,
   totalUnread,
+  collapsed,
+  drawerOpen,
+  onToggleHamburger,
+  onCloseDrawer,
   onNavigate,
 }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -42,36 +52,76 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const handle = profile?.username ? `@${profile.username}` : user?.email || '';
   const photoUrl = profile?.photoUrl ?? user?.photoURL ?? null;
 
+  const handleNavClick = (section: AppSection) => {
+    onNavigate(section);
+    onCloseDrawer();
+  };
+
   const handleSignOut = async () => {
+    onCloseDrawer();
     await logout();
     onNavigate('login');
   };
 
   return (
-    <aside className="nx-sidebar" aria-label="Primary navigation">
-      <div>
+    <aside
+      id="nx-primary-sidebar"
+      className="nx-sidebar"
+      data-collapsed={collapsed ? 'true' : 'false'}
+      data-drawer-open={drawerOpen ? 'true' : 'false'}
+      aria-label="Primary navigation"
+    >
+      <div className="nx-sidebar-top">
         <div className="nx-sidebar-brand">
           <NexoraLogo size={34} showWordmark wordmarkClassName="nx-sidebar-label" />
+
+          {drawerOpen ? (
+            <button
+              type="button"
+              className="nx-icon-btn nx-hamburger-btn"
+              onClick={onCloseDrawer}
+              title="Close menu"
+              aria-label="Close navigation menu"
+            >
+              <X size={20} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="nx-icon-btn nx-hamburger-btn"
+              onClick={onToggleHamburger}
+              title={collapsed ? 'Expand sidebar' : 'Toggle menu'}
+              aria-label={collapsed ? 'Expand navigation menu' : 'Collapse navigation menu'}
+              aria-expanded={!collapsed}
+              aria-controls="nx-primary-sidebar"
+            >
+              <Menu size={20} />
+            </button>
+          )}
         </div>
 
         <nav className="nx-sidebar-nav">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const isActive = activeSection === id;
+            const showUnread = id === 'messages' && totalUnread > 0;
             return (
               <button
                 key={id}
                 type="button"
                 className="nx-nav-item"
                 data-active={isActive}
-                onClick={() => onNavigate(id)}
+                onClick={() => handleNavClick(id)}
                 title={label}
                 aria-current={isActive ? 'page' : undefined}
               >
                 <span className="nx-nav-item-left">
-                  <Icon size={19} />
+                  <span className="nx-nav-icon-wrap">
+                    <Icon size={19} />
+                    {showUnread && <span className="nx-nav-unread-dot" aria-hidden="true" />}
+                  </span>
                   <span className="nx-sidebar-label">{label}</span>
                 </span>
-                {id === 'messages' && totalUnread > 0 && (
+                {showUnread && (
                   <span className="nx-sidebar-label">
                     <Badge variant="brand">{totalUnread}</Badge>
                   </span>
@@ -111,19 +161,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('profile')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '8px',
-            marginTop: 4,
-            borderRadius: 'var(--nx-radius-md)',
-            border: '1px solid var(--nx-border)',
-            backgroundColor: 'var(--nx-bg-elevated)',
-            textAlign: 'left',
-            width: '100%',
-          }}
+          className="nx-sidebar-profile-btn"
+          onClick={() => handleNavClick('profile')}
+          title={displayName}
         >
           <Avatar
             name={displayName}

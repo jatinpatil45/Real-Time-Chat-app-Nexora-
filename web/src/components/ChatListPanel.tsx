@@ -107,7 +107,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
           </h1>
           <button
             type="button"
-            className="nx-icon-btn"
+            className="nx-icon-btn nx-hide-mobile"
             onClick={toggleTheme}
             title="Toggle Light / Dark theme"
             aria-label="Toggle Light or Dark theme"

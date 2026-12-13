@@ -36,6 +36,13 @@ service firebase.storage {
         && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
     }
 
+    function isWallpaperImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
+    }
+
     function isChatImage() {
       return request.resource != null
         && request.resource.size > 0
@@ -122,6 +129,15 @@ service firebase.storage {
       allow create: if resource == null && isChatParticipant(chatId) && isChatDocument();
       allow update: if false;
       allow delete: if isChatParticipant(chatId) && (isMessageSender(chatId, messageId) || isChatAdmin(chatId));
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-User Private Chat Wallpapers (10 MB max, JPEG/PNG/WebP; strictly owner-only)
+    // -------------------------------------------------------------------------
+    match /wallpapers/{userId}/{chatId}/{fileName} {
+      allow read: if isSignedIn() && request.auth.uid == userId;
+      allow create, update: if isSignedIn() && request.auth.uid == userId && isWallpaperImage();
+      allow delete: if isSignedIn() && request.auth.uid == userId;
     }
 
     // -------------------------------------------------------------------------

@@ -196,17 +196,34 @@ service cloud.firestore {
           && request.resource.data.createdAt is timestamp;
       }
 
-      // Private per-user chat preferences (Pinning, Archiving, Muting) synced across Web & Android
+      // Private per-user chat preferences (Pinning, Archiving, Muting, Wallpaper, Clear timestamp)
+      // Strictly owner-isolated so the other participant never sees or alters this user's preferences
       match /chatPrefs/{chatId} {
         allow read, delete: if isOwner(userId);
 
         allow create, update: if isOwner(userId)
-          && request.resource.data.keys().hasOnly(['chatId', 'pinned', 'archived', 'muted', 'updatedAt'])
+          && request.resource.data.keys().hasOnly([
+            'chatId', 'pinned', 'archived', 'muted', 'updatedAt',
+            'wallpaperType', 'wallpaperColor', 'wallpaperImageUrl', 'wallpaperUpdatedAt',
+            'clearedAt'
+          ])
           && request.resource.data.chatId == chatId
           && request.resource.data.pinned is bool
           && request.resource.data.archived is bool
           && request.resource.data.muted is bool
-          && request.resource.data.updatedAt is timestamp;
+          && request.resource.data.updatedAt is timestamp
+          && (!('wallpaperType' in request.resource.data.keys()) || request.resource.data.wallpaperType in ['default', 'solid', 'gradient', 'preset', 'custom'])
+          && (!('wallpaperColor' in request.resource.data.keys()) || (isValidOptionalString(request.resource.data.wallpaperColor, 256) && hasNoBase64Payload(request.resource.data.wallpaperColor)))
+          && (!('wallpaperImageUrl' in request.resource.data.keys()) || (
+            request.resource.data.wallpaperImageUrl == null
+            || (
+              isValidString(request.resource.data.wallpaperImageUrl, 8, 2048)
+              && request.resource.data.wallpaperImageUrl.matches('^https?://.+')
+              && hasNoBase64Payload(request.resource.data.wallpaperImageUrl)
+            )
+          ))
+          && (!('wallpaperUpdatedAt' in request.resource.data.keys()) || request.resource.data.wallpaperUpdatedAt == null || request.resource.data.wallpaperUpdatedAt is timestamp)
+          && (!('clearedAt' in request.resource.data.keys()) || request.resource.data.clearedAt == null || request.resource.data.clearedAt is timestamp);
       }
     }
 
@@ -437,6 +454,26 @@ service cloud.firestore {
         // Hard deletion is forbidden from clients; soft-delete or trusted Cloud Function only
         allow delete: if false;
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // User Safety Reports (Write-only from reporter; never readable by clients)
+    // -------------------------------------------------------------------------
+    match /reports/{reportId} {
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'reportId', 'reporterUid', 'reportedUid', 'chatId', 'reason', 'createdAt'
+        ])
+        && request.resource.data.reportId == reportId
+        && request.resource.data.reporterUid == request.auth.uid
+        && isValidString(request.resource.data.reportedUid, 1, 128)
+        && request.resource.data.reportedUid != request.auth.uid
+        && isValidOptionalString(request.resource.data.chatId, 256)
+        && isValidString(request.resource.data.reason, 3, 500)
+        && hasNoBase64Payload(request.resource.data.reason)
+        && request.resource.data.createdAt is timestamp;
+
+      allow read, update, delete: if false;
     }
 
     // -------------------------------------------------------------------------

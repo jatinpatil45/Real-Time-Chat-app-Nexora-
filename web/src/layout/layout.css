@@ -23,11 +23,125 @@
   background-color: var(--nx-bg-sidebar);
   border-right: 1px solid var(--nx-border);
   padding: 20px 14px;
-  transition: width var(--nx-transition), background-color var(--nx-transition);
+  transition: width 200ms ease, background-color var(--nx-transition),
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.nx-sidebar-top {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
 }
 
 .nx-sidebar-brand {
-  padding: 2px 8px 20px;
+  padding: 2px 4px 20px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nx-hamburger-btn {
+  flex-shrink: 0;
+  color: var(--nx-text-primary);
+}
+
+.nx-nav-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nx-nav-unread-dot {
+  display: none;
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--nx-brand);
+  border: 1.5px solid var(--nx-bg-sidebar);
+}
+
+.nx-sidebar-profile-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  margin-top: 4px;
+  border-radius: var(--nx-radius-md);
+  border: 1px solid var(--nx-border);
+  background-color: var(--nx-bg-elevated);
+  text-align: left;
+  width: 100%;
+  transition: background-color var(--nx-transition), border-color var(--nx-transition);
+}
+
+.nx-sidebar-profile-btn:hover {
+  background-color: var(--nx-bg-hover);
+}
+
+/* Desktop Collapsible Sidebar (toggled via Hamburger button, >= 1100px only) */
+@media (min-width: 1100px) {
+  .nx-sidebar[data-collapsed='true'] {
+    width: 76px;
+    padding: 18px 10px;
+    align-items: center;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-top {
+    align-items: center;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-brand {
+    padding: 0 0 16px;
+    flex-direction: column-reverse;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-label,
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-user-meta {
+    display: none !important;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-nav-item {
+    justify-content: center;
+    padding: 0;
+    width: 48px;
+    height: 48px;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-nav-unread-dot {
+    display: block;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-footer {
+    align-items: center;
+    width: 100%;
+  }
+
+  .nx-sidebar[data-collapsed='true'] .nx-sidebar-profile-btn {
+    justify-content: center;
+    padding: 6px;
+    width: 48px;
+  }
+}
+
+/* Drawer backdrop & tablet spacer (inactive on desktop) */
+.nx-drawer-backdrop {
+  display: none;
+}
+
+.nx-sidebar-rail-spacer {
+  display: none;
+}
+
+/* Mobile Top Bar (hidden on tablet/desktop) */
+.nx-mobile-topbar {
+  display: none;
 }
 
 .nx-sidebar-nav {
@@ -427,31 +541,114 @@
 }
 
 /* ============================================================================
- * Tablet Breakpoint (768px - 1099px): Compact Left Navigation Rail
+ * Tablet Breakpoint (768px - 1099px): Compact Left Rail + Slide-out Drawer
  * ============================================================================ */
 @media (max-width: 1099px) and (min-width: 768px) {
-  .nx-sidebar {
+  .nx-drawer-backdrop[data-open='true'] {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background-color: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(2px);
+  }
+
+  .nx-sidebar-rail-spacer[data-active='true'] {
+    display: block;
+    width: 76px;
+    flex-shrink: 0;
+  }
+
+  .nx-sidebar[data-drawer-open='false'] {
     width: 76px;
     padding: 18px 10px;
     align-items: center;
   }
 
-  .nx-sidebar-brand {
-    padding: 0 0 16px;
-    display: flex;
-    justify-content: center;
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-top {
+    align-items: center;
   }
 
-  .nx-sidebar-label,
-  .nx-sidebar-user-meta {
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-brand {
+    padding: 0 0 16px;
+    flex-direction: column-reverse;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-label,
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-user-meta {
     display: none !important;
   }
 
-  .nx-nav-item {
+  .nx-sidebar[data-drawer-open='false'] .nx-nav-item {
     justify-content: center;
     padding: 0;
     width: 48px;
     height: 48px;
+  }
+
+  .nx-sidebar[data-drawer-open='false'] .nx-nav-unread-dot {
+    display: block;
+  }
+
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-footer {
+    align-items: center;
+    width: 100%;
+  }
+
+  .nx-sidebar[data-drawer-open='false'] .nx-sidebar-profile-btn {
+    justify-content: center;
+    padding: 6px;
+    width: 48px;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 60;
+    width: 264px;
+    padding: 20px 14px;
+    align-items: stretch;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-top {
+    align-items: stretch;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-brand {
+    padding: 2px 4px 20px 8px;
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-label,
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-user-meta {
+    display: inline-flex !important;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-user-meta {
+    display: block !important;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-nav-item {
+    justify-content: space-between;
+    padding: 0 12px;
+    width: 100%;
+    height: 44px;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-nav-unread-dot {
+    display: none;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] .nx-sidebar-profile-btn {
+    justify-content: flex-start;
+    padding: 8px;
+    width: 100%;
   }
 
   .nx-chatlist-panel {
@@ -464,15 +661,96 @@
 }
 
 /* ============================================================================
- * Mobile Breakpoint (< 768px): Bottom Nav + Push Conversation View
+ * Mobile Breakpoint (< 768px): Top Hamburger Bar + Slide-out Drawer + Bottom Nav
  * ============================================================================ */
 @media (max-width: 767px) {
   .nx-shell {
     flex-direction: column;
   }
 
+  .nx-drawer-backdrop[data-open='true'] {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background-color: rgba(15, 23, 42, 0.5);
+    backdrop-filter: blur(2px);
+  }
+
   .nx-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 60;
+    width: 276px;
+    max-width: 82vw;
+    padding: 20px 14px;
+    align-items: stretch;
+    transform: translateX(-100%);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .nx-sidebar[data-drawer-open='true'] {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+  }
+
+  .nx-sidebar .nx-sidebar-top {
+    align-items: stretch;
+  }
+
+  .nx-sidebar .nx-sidebar-brand {
+    padding: 2px 4px 20px 8px;
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  .nx-sidebar .nx-sidebar-label {
+    display: inline-flex !important;
+  }
+
+  .nx-sidebar .nx-sidebar-user-meta {
+    display: block !important;
+  }
+
+  .nx-sidebar .nx-nav-item {
+    justify-content: space-between;
+    padding: 0 12px;
+    width: 100%;
+    height: 44px;
+  }
+
+  .nx-sidebar .nx-nav-unread-dot {
+    display: none !important;
+  }
+
+  .nx-sidebar .nx-sidebar-profile-btn {
+    justify-content: flex-start;
+    padding: 8px;
+    width: 100%;
+  }
+
+  .nx-mobile-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 56px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    background-color: var(--nx-bg-sidebar);
+    border-bottom: 1px solid var(--nx-border);
+  }
+
+  .nx-mobile-topbar[data-hidden='true'] {
     display: none;
+  }
+
+  .nx-hide-mobile {
+    display: none !important;
   }
 
   .nx-main-column {
