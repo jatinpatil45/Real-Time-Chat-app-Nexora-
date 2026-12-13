@@ -41,23 +41,32 @@ import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +77,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,10 +96,12 @@ import coil.compose.SubcomposeAsyncImage
 import com.nexora.messaging.chat.ChatMessage
 import com.nexora.messaging.chat.ChatSummary
 import com.nexora.messaging.chat.ChatTimeFormatter
+import com.nexora.messaging.chat.ChatWallpaperSurface
 import com.nexora.messaging.chat.ConversationViewModel
 import com.nexora.messaging.chat.MediaAttachmentData
 import com.nexora.messaging.chat.ReplyToData
 import com.nexora.messaging.chat.UserChatPrefs
+import com.nexora.messaging.chat.WallpaperCatalog
 import com.nexora.messaging.firebase.FirebaseEmulatorConfig
 import com.nexora.messaging.ui.components.NexoraAvatar
 import com.nexora.messaging.ui.components.NexoraDangerButton
@@ -146,7 +158,12 @@ fun ConversationScreen(
     chatPrefs: UserChatPrefs?,
     blockedUids: Set<String>,
     onUpdatePref: (pinned: Boolean?, archived: Boolean?, muted: Boolean?) -> Unit,
+    onOpenChatInfo: (String) -> Unit,
     onOpenGroupInfo: (String) -> Unit,
+    onOpenWallpaper: (String) -> Unit,
+    onOpenMediaGallery: (String) -> Unit,
+    onClearChat: (onDone: (Result<Unit>) -> Unit) -> Unit,
+    onReportUser: (reportedUid: String, reason: String, onDone: (Result<Unit>) -> Unit) -> Unit,
     onBack: () -> Unit,
     conversationViewModel: ConversationViewModel = viewModel(key = "conv_$chatId")
 ) {
@@ -155,14 +172,20 @@ fun ConversationScreen(
     val state by conversationViewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
 
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable(chatId) { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<ReplyToData?>(null) }
     var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
-    var showContactDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable(chatId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(chatId) { mutableStateOf("") }
+    var confirmAction by remember { mutableStateOf<String?>(null) }
+    var reportReason by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
+    var localNotice by remember { mutableStateOf<String?>(null) }
+    var lastScrolledMessageId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(chatId, currentUid) {
-        conversationViewModel.bind(chatId, currentUid)
+        conversationViewModel.bind(chatId, currentUid, readOnly = false)
     }
 
     DisposableEffect(chatId, currentUid) {
@@ -175,10 +198,34 @@ fun ConversationScreen(
         }
     }
 
-    val lastMsgId = state.messages.lastOrNull()?.messageId
+    // Filter messages by per-user clearedAtMillis & optional search query
+    val clearedAtMs = chatPrefs?.clearedAtMillis
+    val visibleMessages = remember(state.messages, clearedAtMs, searchOpen, searchQuery) {
+        val afterClear = if (clearedAtMs == null) {
+            state.messages
+        } else {
+            state.messages.filter { (it.createdAtMillis ?: Long.MAX_VALUE) > clearedAtMs }
+        }
+        val q = searchQuery.trim()
+        if (searchOpen && q.isNotEmpty()) {
+            afterClear.filter {
+                !it.deleted && (
+                    it.text.contains(q, ignoreCase = true) ||
+                        it.media?.fileName?.contains(q, ignoreCase = true) == true
+                    )
+            }
+        } else {
+            afterClear
+        }
+    }
+
+    // Preserve exact scroll position when returning from Profile/Wallpaper/Media screens;
+    // only auto-scroll when a genuinely NEW message arrives.
+    val lastMsgId = visibleMessages.lastOrNull()?.messageId
     LaunchedEffect(lastMsgId) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.size)
+        if (lastMsgId != null && lastMsgId != lastScrolledMessageId && visibleMessages.isNotEmpty()) {
+            listState.animateScrollToItem(visibleMessages.size)
+            lastScrolledMessageId = lastMsgId
         }
     }
 
@@ -228,6 +275,9 @@ fun ConversationScreen(
         0
     }
 
+    val peerCanShowPresence = !isGroup && !isPeerBlocked &&
+        (state.peer?.lastSeenVisibility ?: "everyone") != "nobody"
+
     val subtitleText: String
     val subtitleColor: Color
     when {
@@ -241,6 +291,14 @@ fun ConversationScreen(
         }
         isGroup -> {
             subtitleText = "${chat?.members?.size ?: 0} members · $onlineCount online"
+            subtitleColor = colors.textSecondary
+        }
+        isPeerBlocked -> {
+            subtitleText = "Blocked"
+            subtitleColor = colors.danger
+        }
+        !peerCanShowPresence -> {
+            subtitleText = "Tap for contact info"
             subtitleColor = colors.textSecondary
         }
         peerPresence?.isOnline == true -> {
@@ -259,59 +317,84 @@ fun ConversationScreen(
     val isMuted = chatPrefs?.muted == true
     val isArchived = chatPrefs?.archived == true
 
-    if (showContactDialog && !isGroup && peerUid != null) {
+    if (confirmAction != null) {
         AlertDialog(
-            onDismissRequest = { showContactDialog = false },
+            onDismissRequest = { confirmAction = null },
             containerColor = colors.bgPanel,
             title = {
-                Text(text = title, color = colors.textPrimary)
+                Text(
+                    text = when (confirmAction) {
+                        "clear" -> "Clear this chat?"
+                        "block" -> if (isPeerBlocked) "Unblock $title?" else "Block $title?"
+                        else -> "Report $title"
+                    },
+                    color = colors.textPrimary
+                )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!state.peer?.username.isNullOrBlank()) {
-                        Text(
-                            text = "@${state.peer!!.username}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.brandPrimary
-                        )
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = subtitleText,
+                        text = when (confirmAction) {
+                            "clear" -> "Messages before now will be hidden only for your account across devices."
+                            "block" -> if (isPeerBlocked) "Allow $title to message you again." else "Blocked contacts cannot send you messages."
+                            else -> "Submit a private safety report for moderation review."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = subtitleColor
+                        color = colors.textSecondary
                     )
-                    if (!state.peer?.bio.isNullOrBlank()) {
-                        Text(
-                            text = state.peer!!.bio,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    if (isPeerBlocked) {
-                        NexoraSecondaryButton(
-                            text = "Unblock User",
+                    if (confirmAction == "report") {
+                        OutlinedTextField(
+                            value = reportReason,
+                            onValueChange = { reportReason = it.take(500) },
+                            placeholder = { Text("Describe spam, abuse, or issue (min 3 chars)...") },
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                conversationViewModel.unblockUser(currentUid, peerUid)
-                                showContactDialog = false
-                            }
-                        )
-                    } else {
-                        NexoraDangerButton(
-                            text = "Block User",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                conversationViewModel.blockUser(currentUid, peerUid)
-                                showContactDialog = false
-                            }
+                            minLines = 2
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showContactDialog = false }) {
-                    Text(text = "Close", color = colors.brandPrimary)
+                TextButton(
+                    enabled = confirmAction != "report" || reportReason.trim().length >= 3,
+                    onClick = {
+                        when (confirmAction) {
+                            "clear" -> onClearChat { res ->
+                                res.onSuccess { localNotice = "Chat cleared for your account." }
+                                    .onFailure { localError = it.localizedMessage }
+                            }
+                            "block" -> if (peerUid != null) {
+                                if (isPeerBlocked) {
+                                    conversationViewModel.unblockUser(currentUid, peerUid)
+                                } else {
+                                    conversationViewModel.blockUser(currentUid, peerUid)
+                                }
+                            }
+                            "report" -> if (peerUid != null) {
+                                val reason = reportReason.trim()
+                                onReportUser(peerUid, reason) { res ->
+                                    res.onSuccess {
+                                        reportReason = ""
+                                        localNotice = "Report submitted privately."
+                                    }.onFailure { localError = it.localizedMessage }
+                                }
+                            }
+                        }
+                        confirmAction = null
+                    }
+                ) {
+                    Text(
+                        text = when (confirmAction) {
+                            "clear" -> "Clear"
+                            "block" -> if (isPeerBlocked) "Unblock" else "Block"
+                            else -> "Submit"
+                        },
+                        color = if (confirmAction == "block" && isPeerBlocked) colors.brandPrimary else colors.danger
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAction = null }) {
+                    Text("Cancel", color = colors.textSecondary)
                 }
             }
         )
@@ -345,7 +428,8 @@ fun ConversationScreen(
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
-                                if (isGroup) onOpenGroupInfo(chatId) else showContactDialog = true
+                                // Strictly read-only navigation to dedicated Profile / Group Info route
+                                if (isGroup) onOpenGroupInfo(chatId) else onOpenChatInfo(chatId)
                             }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -354,7 +438,7 @@ fun ConversationScreen(
                             name = title,
                             photoUrl = headerPhotoUrl,
                             size = 38.dp,
-                            online = !isGroup && peerPresence?.isOnline == true,
+                            online = peerCanShowPresence && peerPresence?.isOnline == true,
                             ringColor = colors.bgSidebar
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -377,181 +461,347 @@ fun ConversationScreen(
                     }
 
                     IconButton(
-                        onClick = { onUpdatePref(!isPinned, null, null) },
+                        onClick = { searchOpen = !searchOpen },
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PushPin,
-                            contentDescription = if (isPinned) "Unpin chat" else "Pin chat",
-                            tint = if (isPinned) colors.brandPrimary else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { onUpdatePref(null, null, !isMuted) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.Outlined.NotificationsOff else Icons.Outlined.NotificationsActive,
-                            contentDescription = if (isMuted) "Unmute chat" else "Mute chat",
-                            tint = if (isMuted) colors.brandPrimary else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { onUpdatePref(null, !isArchived, null) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Archive,
-                            contentDescription = if (isArchived) "Unarchive chat" else "Archive chat",
-                            tint = if (isArchived) colors.brandPrimary else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            if (isGroup) onOpenGroupInfo(chatId) else showContactDialog = true
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = if (isGroup) "Group Info" else "Contact Info",
-                            tint = colors.textSecondary,
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search messages",
+                            tint = if (searchOpen) colors.brandPrimary else colors.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "More chat options",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (isGroup) "Group Info" else "Contact Info") },
+                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (isGroup) onOpenGroupInfo(chatId) else onOpenChatInfo(chatId)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Chat Wallpaper") },
+                                leadingIcon = { Icon(Icons.Outlined.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenWallpaper(chatId)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Media, Links and Docs") },
+                                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenMediaGallery(chatId)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Search Messages") },
+                                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    searchOpen = true
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(if (isMuted) "Unmute Notifications" else "Mute Notifications") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isMuted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onUpdatePref(null, null, !isMuted)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "Unpin Chat" else "Pin Chat") },
+                                leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onUpdatePref(!isPinned, null, null)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isArchived) "Unarchive Chat" else "Archive Chat") },
+                                leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onUpdatePref(null, !isArchived, null)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export Chat") },
+                                leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    exportChatMessagesAndroid(
+                                        context = context,
+                                        chatTitle = title,
+                                        messages = visibleMessages,
+                                        currentUid = currentUid,
+                                        peerNameLookup = { uid -> state.membersByUid[uid]?.displayName ?: title }
+                                    )
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Clear Chat", color = colors.danger) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.danger)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    confirmAction = "clear"
+                                }
+                            )
+                            if (!isGroup && peerUid != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isPeerBlocked) "Unblock User" else "Block User",
+                                            color = colors.danger
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Block, contentDescription = null, tint = colors.danger)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        confirmAction = "block"
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Report User", color = colors.danger) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Flag, contentDescription = null, tint = colors.danger)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        confirmAction = "report"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.bgPanel)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search in conversation...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                        IconButton(
+                            onClick = {
+                                searchOpen = false
+                                searchQuery = ""
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close search",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = colors.border)
             }
         }
 
-        // Scrollable Message History with Pagination
-        if (state.isLoading) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = colors.brandPrimary)
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item(key = "pagination_header") {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        when {
-                            state.hasMore -> {
-                                TextButton(
-                                    enabled = !state.isLoadingOlder,
-                                    onClick = { conversationViewModel.loadOlder() }
-                                ) {
-                                    Text(
-                                        text = if (state.isLoadingOlder) {
-                                            "Loading older messages..."
-                                        } else {
-                                            "Load older messages"
-                                        },
-                                        color = colors.brandPrimary
-                                    )
+        // Scrollable Message History with Per-User Per-Chat Wallpaper Background
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            ChatWallpaperSurface(
+                wallpaperType = chatPrefs?.wallpaperType ?: "default",
+                wallpaperColor = chatPrefs?.wallpaperColor,
+                wallpaperImageUrl = chatPrefs?.wallpaperImageUrl,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (state.isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.brandPrimary)
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "pagination_header") {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            when {
+                                state.hasMore && clearedAtMs == null -> {
+                                    TextButton(
+                                        enabled = !state.isLoadingOlder,
+                                        onClick = { conversationViewModel.loadOlder() }
+                                    ) {
+                                        Text(
+                                            text = if (state.isLoadingOlder) {
+                                                "Loading older messages..."
+                                            } else {
+                                                "Load older messages"
+                                            },
+                                            color = colors.brandPrimary
+                                        )
+                                    }
                                 }
-                            }
-                            state.messages.isNotEmpty() -> {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = colors.brandContainer
-                                ) {
-                                    Text(
-                                        text = "Beginning of conversation",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.brandPrimary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                    )
+                                visibleMessages.isNotEmpty() -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.brandContainer
+                                    ) {
+                                        Text(
+                                            text = if (searchOpen && searchQuery.isNotBlank()) {
+                                                "${visibleMessages.size} matching messages"
+                                            } else {
+                                                "Beginning of conversation"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.brandPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
-                            }
-                            else -> {
-                                Text(
-                                    text = "Say hello to $title!",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary,
-                                    modifier = Modifier.padding(vertical = 28.dp)
-                                )
+                                else -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.bgPanel.copy(alpha = 0.85f)
+                                    ) {
+                                        Text(
+                                            text = if (clearedAtMs != null) "Chat cleared" else "Say hello to $title!",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                items(state.messages, key = { it.messageId }) { msg ->
-                    val isMe = msg.senderId == currentUid
-                    val senderProfile = state.membersByUid[msg.senderId]
-                    val senderName = when {
-                        isMe -> "You"
-                        senderProfile?.displayName?.isNotBlank() == true -> senderProfile.displayName
-                        !isGroup -> title
-                        else -> msg.senderId.take(8)
-                    }
-                    val receipt = if (isMe && !msg.deleted) {
-                        computeReceiptState(msg, chat, currentUid)
-                    } else null
+                    items(visibleMessages, key = { it.messageId }) { msg ->
+                        val isMe = msg.senderId == currentUid
+                        val senderProfile = state.membersByUid[msg.senderId]
+                        val senderName = when {
+                            isMe -> "You"
+                            senderProfile?.displayName?.isNotBlank() == true -> senderProfile.displayName
+                            !isGroup -> title
+                            else -> msg.senderId.take(8)
+                        }
+                        val receipt = if (isMe && !msg.deleted) {
+                            computeReceiptState(msg, chat, currentUid)
+                        } else null
 
-                    MessageBubbleRow(
-                        message = msg,
-                        isMe = isMe,
-                        senderName = senderName,
-                        receiptState = receipt,
-                        onOpenMedia = { url -> openAttachmentUrl(context, url) },
-                        onReply = {
-                            if (!msg.deleted) {
-                                editingMsg = null
-                                val snippet = msg.text.ifBlank { msg.media?.fileName ?: "[Media]" }
-                                replyingTo = ReplyToData(
-                                    messageId = msg.messageId,
-                                    senderId = msg.senderId,
-                                    senderName = if (isMe) currentUserName else senderName,
-                                    text = snippet.take(140)
-                                )
-                            }
-                        },
-                        onEdit = {
-                            if (!msg.deleted && isMe && msg.type == "text") {
-                                replyingTo = null
-                                editingMsg = msg
-                                draft = msg.text
-                            }
-                        },
-                        onDelete = {
-                            if (!msg.deleted && isMe) {
-                                conversationViewModel.deleteMessage(msg.messageId)
-                                if (editingMsg?.messageId == msg.messageId) {
+                        MessageBubbleRow(
+                            message = msg,
+                            isMe = isMe,
+                            senderName = senderName,
+                            receiptState = receipt,
+                            onOpenMedia = { url -> openAttachmentUrl(context, url) },
+                            onReply = {
+                                if (!msg.deleted) {
                                     editingMsg = null
-                                    draft = ""
+                                    val snippet = msg.text.ifBlank { msg.media?.fileName ?: "[Media]" }
+                                    replyingTo = ReplyToData(
+                                        messageId = msg.messageId,
+                                        senderId = msg.senderId,
+                                        senderName = if (isMe) currentUserName else senderName,
+                                        text = snippet.take(140)
+                                    )
+                                }
+                            },
+                            onEdit = {
+                                if (!msg.deleted && isMe && msg.type == "text") {
+                                    replyingTo = null
+                                    editingMsg = msg
+                                    draft = msg.text
+                                }
+                            },
+                            onDelete = {
+                                if (!msg.deleted && isMe) {
+                                    conversationViewModel.deleteMessage(msg.messageId)
+                                    if (editingMsg?.messageId == msg.messageId) {
+                                        editingMsg = null
+                                        draft = ""
+                                    }
                                 }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-                if (state.typingNames.isNotEmpty()) {
-                    item(key = "typing_pill") {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.bubbleIncoming,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Text(
-                                text = subtitleText,
-                                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-                                color = colors.brandPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
+                    if (state.typingNames.isNotEmpty()) {
+                        item(key = "typing_pill") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.bubbleIncoming,
+                                border = BorderStroke(1.dp, colors.border)
+                            ) {
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                                    color = colors.brandPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -573,6 +823,9 @@ fun ConversationScreen(
             }
             if (state.actionMessage != null) {
                 NexoraStatusBanner(message = state.actionMessage!!, isError = false)
+            }
+            if (localNotice != null) {
+                NexoraStatusBanner(message = localNotice!!, isError = false)
             }
 
             if (state.uploadProgress != null) {

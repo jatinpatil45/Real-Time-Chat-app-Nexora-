@@ -54,7 +54,10 @@ import com.nexora.messaging.chat.ChatListViewModel
 import com.nexora.messaging.firebase.PushNotificationManager
 import com.nexora.messaging.firebase.RegisteredDevice
 import com.nexora.messaging.ui.components.NexoraLogo
+import com.nexora.messaging.ui.screens.ChatInfoScreen
 import com.nexora.messaging.ui.screens.ChatListScreen
+import com.nexora.messaging.ui.screens.ChatMediaGalleryScreen
+import com.nexora.messaging.ui.screens.ChatWallpaperScreen
 import com.nexora.messaging.ui.screens.ContactsScreen
 import com.nexora.messaging.ui.screens.ConversationScreen
 import com.nexora.messaging.ui.screens.CreateGroupScreen
@@ -77,10 +80,16 @@ object NexoraRoutes {
     const val SETTINGS = "settings"
     const val CREATE_GROUP = "create_group"
     const val CONVERSATION = "conversation/{chatId}"
+    const val CHAT_INFO = "chat_info/{chatId}"
     const val GROUP_INFO = "group_info/{chatId}"
+    const val CHAT_WALLPAPER = "chat_wallpaper/{chatId}"
+    const val CHAT_MEDIA = "chat_media/{chatId}"
 
     fun conversation(chatId: String): String = "conversation/$chatId"
+    fun chatInfo(chatId: String): String = "chat_info/$chatId"
     fun groupInfo(chatId: String): String = "group_info/$chatId"
+    fun chatWallpaper(chatId: String): String = "chat_wallpaper/$chatId"
+    fun chatMedia(chatId: String): String = "chat_media/$chatId"
 }
 
 private data class BottomNavTab(
@@ -335,8 +344,52 @@ fun NexoraApp(
                             onUpdatePref = { pinned, archived, muted ->
                                 chatListViewModel.updateChatPref(chatId, pinned, archived, muted)
                             },
+                            onOpenChatInfo = { id ->
+                                navController.navigate(NexoraRoutes.chatInfo(id))
+                            },
                             onOpenGroupInfo = { id ->
                                 navController.navigate(NexoraRoutes.groupInfo(id))
+                            },
+                            onOpenWallpaper = { id ->
+                                navController.navigate(NexoraRoutes.chatWallpaper(id))
+                            },
+                            onOpenMediaGallery = { id ->
+                                navController.navigate(NexoraRoutes.chatMedia(id))
+                            },
+                            onClearChat = { onDone ->
+                                chatListViewModel.clearChatForUser(chatId, onDone)
+                            },
+                            onReportUser = { reportedUid, reason, onDone ->
+                                chatListViewModel.reportUser(reportedUid, chatId, reason, onDone)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = NexoraRoutes.CHAT_INFO,
+                        arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+                    ) { entry ->
+                        val chatId = entry.arguments?.getString("chatId").orEmpty()
+                        ChatInfoScreen(
+                            chatId = chatId,
+                            currentUid = uid,
+                            chatPrefs = chatListState.chatPrefsById[chatId],
+                            blockedUids = chatListState.blockedUids,
+                            onUpdatePref = { pinned, archived, muted ->
+                                chatListViewModel.updateChatPref(chatId, pinned, archived, muted)
+                            },
+                            onOpenWallpaper = {
+                                navController.navigate(NexoraRoutes.chatWallpaper(chatId))
+                            },
+                            onOpenMediaGallery = {
+                                navController.navigate(NexoraRoutes.chatMedia(chatId))
+                            },
+                            onClearChat = { onDone ->
+                                chatListViewModel.clearChatForUser(chatId, onDone)
+                            },
+                            onReportUser = { reportedUid, reason, onDone ->
+                                chatListViewModel.reportUser(reportedUid, chatId, reason, onDone)
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -354,10 +407,69 @@ fun NexoraApp(
                             onUpdatePref = { pinned, archived, muted ->
                                 chatListViewModel.updateChatPref(chatId, pinned, archived, muted)
                             },
+                            onOpenWallpaper = {
+                                navController.navigate(NexoraRoutes.chatWallpaper(chatId))
+                            },
+                            onOpenMediaGallery = {
+                                navController.navigate(NexoraRoutes.chatMedia(chatId))
+                            },
+                            onClearChat = { onDone ->
+                                chatListViewModel.clearChatForUser(chatId, onDone)
+                            },
                             onBack = { navController.popBackStack() },
                             onLeftGroup = {
                                 navController.popBackStack(NexoraRoutes.CHATS, inclusive = false)
                             }
+                        )
+                    }
+
+                    composable(
+                        route = NexoraRoutes.CHAT_WALLPAPER,
+                        arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+                    ) { entry ->
+                        val chatId = entry.arguments?.getString("chatId").orEmpty()
+                        val chatObj = chatListState.chats.find { it.chatId == chatId }
+                        val chatTitle = if (chatObj?.type == "group") {
+                            chatObj.name ?: "Group Chat"
+                        } else {
+                            val peerId = chatObj?.members?.firstOrNull { it != uid }
+                            peerId?.let { chatListState.peersByUid[it]?.displayName } ?: "Conversation"
+                        }
+                        ChatWallpaperScreen(
+                            chatTitle = chatTitle,
+                            chatPrefs = chatListState.chatPrefsById[chatId],
+                            onApplyPresetOrColor = { type, color, imageUrl, onDone ->
+                                chatListViewModel.updateChatWallpaper(chatId, type, color, imageUrl, onDone)
+                            },
+                            onUploadCustomImage = { bytes, mime, onProg, onDone ->
+                                chatListViewModel.uploadCustomChatWallpaper(chatId, bytes, mime, onProg, onDone)
+                            },
+                            onResetDefault = { onDone ->
+                                chatListViewModel.resetChatWallpaper(chatId, onDone)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = NexoraRoutes.CHAT_MEDIA,
+                        arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+                    ) { entry ->
+                        val chatId = entry.arguments?.getString("chatId").orEmpty()
+                        val chatObj = chatListState.chats.find { it.chatId == chatId }
+                        val chatTitle = if (chatObj?.type == "group") {
+                            chatObj.name ?: "Group Chat"
+                        } else {
+                            val peerId = chatObj?.members?.firstOrNull { it != uid }
+                            peerId?.let { chatListState.peersByUid[it]?.displayName } ?: "Conversation"
+                        }
+                        ChatMediaGalleryScreen(
+                            chatId = chatId,
+                            chatTitle = chatTitle,
+                            currentUid = uid,
+                            peersByUid = chatListState.peersByUid,
+                            clearedAtMillis = chatListState.chatPrefsById[chatId]?.clearedAtMillis,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

@@ -23,11 +23,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +39,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexora.messaging.auth.UserProfile
 import com.nexora.messaging.chat.ConversationViewModel
 import com.nexora.messaging.chat.UserChatPrefs
+import com.nexora.messaging.chat.WallpaperCatalog
 import com.nexora.messaging.ui.components.NexoraAvatar
 import com.nexora.messaging.ui.components.NexoraDangerButton
 import com.nexora.messaging.ui.components.NexoraPrimaryButton
@@ -70,6 +76,9 @@ fun GroupInfoScreen(
     currentUid: String,
     chatPrefs: UserChatPrefs?,
     onUpdatePref: (pinned: Boolean?, archived: Boolean?, muted: Boolean?) -> Unit,
+    onOpenWallpaper: () -> Unit,
+    onOpenMediaGallery: () -> Unit,
+    onClearChat: (onDone: (Result<Unit>) -> Unit) -> Unit,
     onBack: () -> Unit,
     onLeftGroup: () -> Unit,
     conversationViewModel: ConversationViewModel = viewModel(key = "group_info_$chatId")
@@ -79,8 +88,9 @@ fun GroupInfoScreen(
     val scope = rememberCoroutineScope()
     val state by conversationViewModel.uiState.collectAsState()
 
+    // Strictly read-only binding so viewing Group Info never alters unread counts or read cursors
     LaunchedEffect(chatId, currentUid) {
-        conversationViewModel.bind(chatId, currentUid)
+        conversationViewModel.bind(chatId, currentUid, readOnly = true)
     }
 
     val chat = state.chat
@@ -90,6 +100,8 @@ fun GroupInfoScreen(
     var addMemberQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
     var showAddPanel by remember { mutableStateOf(false) }
+    var confirmAction by remember { mutableStateOf<String?>(null) }
+    var localBanner by remember { mutableStateOf<String?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -107,6 +119,55 @@ fun GroupInfoScreen(
                 )
             }
         }
+    }
+
+    if (confirmAction != null) {
+        AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            containerColor = colors.bgPanel,
+            title = {
+                Text(
+                    text = if (confirmAction == "clear") "Clear this group chat?" else "Leave group?",
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = if (confirmAction == "clear") {
+                        "Messages before now will be hidden only for your account."
+                    } else {
+                        "You will stop receiving messages from ${chat?.name ?: "this group"}."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val action = confirmAction
+                        confirmAction = null
+                        if (action == "clear") {
+                            onClearChat { res ->
+                                res.onSuccess { localBanner = "Chat history cleared for your account." }
+                            }
+                        } else if (action == "leave") {
+                            conversationViewModel.leaveGroup(currentUid, onLeft = onLeftGroup)
+                        }
+                    }
+                ) {
+                    Text(
+                        text = if (confirmAction == "clear") "Clear" else "Leave",
+                        color = colors.danger
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAction = null }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     Column(
@@ -150,6 +211,9 @@ fun GroupInfoScreen(
             }
             if (state.actionMessage != null) {
                 item { NexoraStatusBanner(message = state.actionMessage!!, isError = false) }
+            }
+            if (localBanner != null) {
+                item { NexoraStatusBanner(message = localBanner!!, isError = false) }
             }
 
             // Hero & Edit card
@@ -267,6 +331,72 @@ fun GroupInfoScreen(
                         modifier = Modifier.weight(1f),
                         onClick = { onUpdatePref(null, !archived, null) }
                     )
+                }
+            }
+
+            // WhatsApp-Inspired Media, Links & Docs Preview
+            item {
+                MediaLinksDocsPreviewCard(
+                    chatId = chatId,
+                    clearedAtMillis = chatPrefs?.clearedAtMillis,
+                    onOpenGallery = onOpenMediaGallery
+                )
+            }
+
+            // Wallpaper, Export & Clear Chat Controls
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.bgPanel,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenWallpaper)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Wallpaper, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Chat Wallpaper", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                                Text(WallpaperCatalog.resolveLabel(chatPrefs), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    exportChatMessagesAndroid(
+                                        context = context,
+                                        chatTitle = chat?.name ?: "Group Chat",
+                                        messages = state.messages,
+                                        currentUid = currentUid,
+                                        peerNameLookup = { uid -> state.membersByUid[uid]?.displayName ?: uid.take(8) }
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Export Chat", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { confirmAction = "clear" }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Clear Chat", style = MaterialTheme.typography.titleSmall, color = colors.danger)
+                        }
+                    }
                 }
             }
 
@@ -505,15 +635,13 @@ fun GroupInfoScreen(
                 }
             }
 
-            // Leave Group Button
+            // Leave Group Button (Confirmation-Guarded)
             item {
                 Spacer(modifier = Modifier.height(6.dp))
                 NexoraDangerButton(
                     text = "Leave Group",
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        conversationViewModel.leaveGroup(currentUid, onLeft = onLeftGroup)
-                    }
+                    onClick = { confirmAction = "leave" }
                 )
                 Spacer(modifier = Modifier.height(20.dp))
             }
