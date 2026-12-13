@@ -37,6 +37,7 @@ import type {
   ReplyToSnapshot,
   UserChatPrefs,
   UserProfile,
+  WallpaperType,
 } from './types';
 
 export const MESSAGE_PAGE_SIZE = 25;
@@ -638,12 +639,126 @@ export async function updateChatPrefs(
   current: Partial<UserChatPrefs> | undefined,
   patch: Partial<Pick<UserChatPrefs, 'pinned' | 'archived' | 'muted'>>,
 ): Promise<void> {
-  await setDoc(doc(db, 'users', uid, 'chatPrefs', chatId), {
+  const payload: Record<string, unknown> = {
     chatId,
     pinned: patch.pinned ?? current?.pinned ?? false,
     archived: patch.archived ?? current?.archived ?? false,
     muted: patch.muted ?? current?.muted ?? false,
     updatedAt: serverTimestamp(),
+  };
+  // Preserve per-chat wallpaper and clear-chat timestamp when toggling pin/archive/mute
+  if (current?.wallpaperType !== undefined) payload.wallpaperType = current.wallpaperType;
+  if (current?.wallpaperColor !== undefined) payload.wallpaperColor = current.wallpaperColor;
+  if (current?.wallpaperImageUrl !== undefined) payload.wallpaperImageUrl = current.wallpaperImageUrl;
+  if (current?.wallpaperUpdatedAt !== undefined) payload.wallpaperUpdatedAt = current.wallpaperUpdatedAt;
+  if (current?.clearedAt !== undefined) payload.clearedAt = current.clearedAt;
+
+  await setDoc(doc(db, 'users', uid, 'chatPrefs', chatId), payload);
+}
+
+/**
+ * Saves per-user, per-conversation wallpaper settings under users/{uid}/chatPrefs/{chatId}.
+ * Strictly owner-isolated so the other participant never sees this user's wallpaper.
+ */
+export async function updateChatWallpaper(
+  uid: string,
+  chatId: string,
+  current: Partial<UserChatPrefs> | undefined,
+  wallpaper: {
+    wallpaperType: WallpaperType;
+    wallpaperColor: string | null;
+    wallpaperImageUrl: string | null;
+  },
+): Promise<void> {
+  if (
+    wallpaper.wallpaperImageUrl &&
+    BASE64_DATA_URI_REGEX.test(wallpaper.wallpaperImageUrl)
+  ) {
+    throw new Error('Base64 wallpaper images cannot be stored in Firestore.');
+  }
+
+  const now = serverTimestamp();
+  const payload: Record<string, unknown> = {
+    chatId,
+    pinned: current?.pinned ?? false,
+    archived: current?.archived ?? false,
+    muted: current?.muted ?? false,
+    wallpaperType: wallpaper.wallpaperType,
+    wallpaperColor: wallpaper.wallpaperColor,
+    wallpaperImageUrl: wallpaper.wallpaperImageUrl,
+    wallpaperUpdatedAt: now,
+    updatedAt: now,
+  };
+  if (current?.clearedAt !== undefined) {
+    payload.clearedAt = current.clearedAt;
+  }
+
+  await setDoc(doc(db, 'users', uid, 'chatPrefs', chatId), payload);
+}
+
+export async function resetChatWallpaper(
+  uid: string,
+  chatId: string,
+  current: Partial<UserChatPrefs> | undefined,
+): Promise<void> {
+  await updateChatWallpaper(uid, chatId, current, {
+    wallpaperType: 'default',
+    wallpaperColor: null,
+    wallpaperImageUrl: null,
+  });
+}
+
+/**
+ * Clears chat history strictly for the current user (sets clearedAt timestamp in users/{uid}/chatPrefs/{chatId})
+ * without deleting shared messages for the other participant.
+ */
+export async function clearChatForUser(
+  uid: string,
+  chatId: string,
+  current: Partial<UserChatPrefs> | undefined,
+): Promise<void> {
+  const now = serverTimestamp();
+  const payload: Record<string, unknown> = {
+    chatId,
+    pinned: current?.pinned ?? false,
+    archived: current?.archived ?? false,
+    muted: current?.muted ?? false,
+    clearedAt: now,
+    updatedAt: now,
+  };
+  if (current?.wallpaperType !== undefined) payload.wallpaperType = current.wallpaperType;
+  if (current?.wallpaperColor !== undefined) payload.wallpaperColor = current.wallpaperColor;
+  if (current?.wallpaperImageUrl !== undefined) payload.wallpaperImageUrl = current.wallpaperImageUrl;
+  if (current?.wallpaperUpdatedAt !== undefined) payload.wallpaperUpdatedAt = current.wallpaperUpdatedAt;
+
+  await setDoc(doc(db, 'users', uid, 'chatPrefs', chatId), payload);
+}
+
+/**
+ * Submits a write-only user safety report into /reports/{reportId}.
+ */
+export async function reportUser(params: {
+  reporterUid: string;
+  reportedUid: string;
+  chatId: string | null;
+  reason: string;
+}): Promise<void> {
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 3 || cleanReason.length > 500) {
+    throw new Error('Please enter a report reason (3–500 characters).');
+  }
+  if (BASE64_DATA_URI_REGEX.test(cleanReason)) {
+    throw new Error('Invalid report content.');
+  }
+
+  const reportRef = doc(collection(db, 'reports'));
+  await setDoc(reportRef, {
+    reportId: reportRef.id,
+    reporterUid: params.reporterUid,
+    reportedUid: params.reportedUid,
+    chatId: params.chatId,
+    reason: cleanReason,
+    createdAt: serverTimestamp(),
   });
 }
 

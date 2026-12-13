@@ -18,6 +18,8 @@ export type MessageType =
 
 export type LastSeenVisibility = 'everyone' | 'contacts' | 'nobody';
 
+export type WallpaperType = 'default' | 'solid' | 'gradient' | 'preset' | 'custom';
+
 export interface FirestoreTimestampLike {
   seconds: number;
   nanoseconds: number;
@@ -77,6 +79,23 @@ export interface UserChatPrefs {
   archived: boolean;
   muted: boolean;
   updatedAt: FirestoreTimestampLike;
+  wallpaperType?: WallpaperType;
+  wallpaperColor?: string | null;
+  wallpaperImageUrl?: string | null;
+  wallpaperUpdatedAt?: FirestoreTimestampLike | null;
+  clearedAt?: FirestoreTimestampLike | null;
+}
+
+/** Link item automatically extracted from a chat text message */
+export interface SharedLinkItem {
+  id: string;
+  url: string;
+  domain: string;
+  title: string;
+  messageId: string;
+  senderId: string;
+  messageText: string;
+  createdAt: FirestoreTimestampLike | null;
 }
 
 /** Collection: chats/{chatId} */

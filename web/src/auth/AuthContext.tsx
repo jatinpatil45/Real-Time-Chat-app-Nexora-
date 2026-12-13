@@ -124,12 +124,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     const currentUid = user?.uid;
+    const withTimeout = (promise: Promise<unknown>) =>
+      Promise.race([promise.catch(() => {}), new Promise((res) => window.setTimeout(res, 1500))]);
+
     if (stopPresenceRef.current) {
-      await stopPresenceRef.current();
+      const stopFn = stopPresenceRef.current;
       stopPresenceRef.current = null;
+      await withTimeout(stopFn());
     }
     if (currentUid) {
-      await unregisterCurrentWebDevice(currentUid);
+      await withTimeout(unregisterCurrentWebDevice(currentUid));
     }
     await logoutUser();
   }, [user]);

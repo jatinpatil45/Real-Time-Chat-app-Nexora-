@@ -152,3 +152,27 @@ export async function uploadGroupAvatarWithProgress(params: {
   const path = `groups/${params.chatId}/avatar/avatar_${Date.now()}.${ext}`;
   return uploadResumableFile(path, params.file, params.file.type, params.onProgress);
 }
+
+/**
+ * Uploads a private per-user chat wallpaper image to Firebase Storage
+ * under wallpapers/{uid}/{chatId}/wp_{timestamp}.{ext} (JPEG/PNG/WebP, 10 MB max).
+ */
+export async function uploadChatWallpaperWithProgress(params: {
+  uid: string;
+  chatId: string;
+  file: File;
+  onProgress?: (percent: number) => void;
+}): Promise<string> {
+  if (!AVATAR_MIME_TYPES.has(params.file.type)) {
+    throw new Error('Wallpaper image must be a JPEG, PNG, or WebP file.');
+  }
+  if (params.file.size <= 0 || params.file.size > 10 * 1024 * 1024) {
+    throw new Error('Wallpaper image must be 10 MB or smaller.');
+  }
+
+  const ext =
+    params.file.type === 'image/png' ? 'png' : params.file.type === 'image/webp' ? 'webp' : 'jpg';
+  const safeChatId = params.chatId.replace(/[^A-Za-z0-9._-]/g, '_');
+  const path = `wallpapers/${params.uid}/${safeChatId}/wp_${Date.now()}.${ext}`;
+  return uploadResumableFile(path, params.file, params.file.type, params.onProgress);
+}
