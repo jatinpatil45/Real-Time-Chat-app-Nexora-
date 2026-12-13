@@ -256,7 +256,10 @@ service cloud.firestore {
     match /chats/{chatId} {
       allow get: if isSignedIn() && (
         (resource != null && request.auth.uid in resource.data.members)
-        || (resource == null && chatId.matches('^dm_.*' + request.auth.uid + '.*$'))
+        || (resource == null && (
+          chatId.matches('^dm_.*' + request.auth.uid + '.*$')
+          || chatId.matches('^grp_' + request.auth.uid + '_[A-Za-z0-9]+$')
+        ))
       );
 
       allow list: if isSignedIn() && request.auth.uid in resource.data.members;

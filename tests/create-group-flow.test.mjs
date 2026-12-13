@@ -136,7 +136,8 @@ describe('NEXORA Redesigned Create Group Flow (Search, Idempotency, Image, Permi
     assert.equal(byUsername[0].uid, charlieUid);
 
     // 2. Atomic idempotent Create Group transaction (calling twice with same pendingChatId produces only 1 group!)
-    const chatId = `grp_${doc(collection(alice.db, 'chats')).id}`;
+    const rawId = doc(collection(alice.db, 'chats')).id.replace(/[^A-Za-z0-9]/g, '');
+    const chatId = `grp_${aliceUid}_${rawId}`;
     const members = Array.from(new Set([aliceUid, bobUid, charlieUid, bobUid])); // dedup test
     assert.equal(members.length, 3);
 

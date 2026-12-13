@@ -60,7 +60,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
-  const pendingChatIdRef = useRef<string>(generatePendingGroupChatId());
+  const pendingChatIdRef = useRef<string>(generatePendingGroupChatId(currentUid));
 
   // Escape closes the modal (when not mid-upload)
   useEffect(() => {

@@ -130,9 +130,9 @@ class ChatRepository(
     // ============================================================================
     // PHASE 5 — GROUP CHAT MANAGEMENT
     // ============================================================================
-    fun generatePendingGroupChatId(): String {
-        val rawId = firestore.collection("chats").document().id
-        return "grp_$rawId"
+    fun generatePendingGroupChatId(creatorUid: String): String {
+        val rawId = firestore.collection("chats").document().id.replace(Regex("[^A-Za-z0-9]"), "")
+        return "grp_${creatorUid}_$rawId"
     }
 
     suspend fun createGroupChat(
@@ -157,10 +157,10 @@ class ChatRepository(
             "Groups can have at most $MAX_GROUP_MEMBERS members."
         }
 
-        val chatId = if (!pendingChatId.isNullOrBlank() && pendingChatId.startsWith("grp_")) {
+        val chatId = if (!pendingChatId.isNullOrBlank() && pendingChatId.startsWith("grp_${creatorUid}_")) {
             pendingChatId
         } else {
-            generatePendingGroupChatId()
+            generatePendingGroupChatId(creatorUid)
         }
         val chatRef = firestore.collection("chats").document(chatId)
         val creatorPrefsRef = firestore.collection("users")

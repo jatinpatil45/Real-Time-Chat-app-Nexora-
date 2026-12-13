@@ -153,9 +153,9 @@ export async function getOrCreatePrivateChat(
 // ============================================================================
 // PHASE 5 — GROUP CHAT MANAGEMENT
 // ============================================================================
-export function generatePendingGroupChatId(): string {
-  const rawId = doc(collection(db, 'chats')).id;
-  return `grp_${rawId}`;
+export function generatePendingGroupChatId(creatorUid: string): string {
+  const rawId = doc(collection(db, 'chats')).id.replace(/[^A-Za-z0-9]/g, '');
+  return `grp_${creatorUid}_${rawId}`;
 }
 
 export async function createGroupChat(params: {
@@ -187,9 +187,9 @@ export async function createGroupChat(params: {
     throw new Error(`Groups can have at most ${MAX_GROUP_MEMBERS} members.`);
   }
 
-  const chatId = params.pendingChatId?.startsWith('grp_')
+  const chatId = params.pendingChatId?.startsWith(`grp_${params.creatorUid}_`)
     ? params.pendingChatId
-    : generatePendingGroupChatId();
+    : generatePendingGroupChatId(params.creatorUid);
   const chatRef = doc(db, 'chats', chatId);
   const creatorPrefsRef = doc(db, 'users', params.creatorUid, 'chatPrefs', chatId);
 
