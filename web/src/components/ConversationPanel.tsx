@@ -40,6 +40,7 @@ import {
   clearChatForUser,
   deleteOwnMessage,
   editTextMessage,
+  hasChatActivity,
   markChatAsRead,
   reportUser,
   sendMediaMessage,
@@ -77,6 +78,7 @@ interface ConversationPanelProps {
   currentUid: string;
   currentUserName: string;
   chat: ChatDocument;
+  isPersistedChat?: boolean;
   peersByUid: Record<string, UserProfile>;
   presenceByUid: Record<string, ComputedPresence>;
   chatPrefs: UserChatPrefs | undefined;
@@ -89,6 +91,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
   currentUid,
   currentUserName,
   chat,
+  isPersistedChat = true,
   peersByUid,
   presenceByUid,
   chatPrefs,
@@ -97,7 +100,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
   onLeftGroup,
 }) => {
   const { messages, loading, loadingOlder, hasMore, loadOlder, error } = useChatMessages(
-    chat.chatId,
+    isPersistedChat ? chat.chatId : null,
   );
 
   const [draft, setDraft] = useState('');
@@ -258,8 +261,12 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     savedScrollTopRef.current = null;
     prevLastMsgIdRef.current = null;
 
-    void syncChatMembersInRtdb(chat.chatId, chat.members);
-    const unsubTyping = subscribeToTyping(chat.chatId, currentUid, setTypingNames);
+    if (isPersistedChat && hasChatActivity(chat)) {
+      void syncChatMembersInRtdb(chat.chatId, chat.members);
+    }
+    const unsubTyping = isPersistedChat
+      ? subscribeToTyping(chat.chatId, currentUid, setTypingNames)
+      : () => {};
 
     return () => {
       unsubTyping();
@@ -271,11 +278,11 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
         void setTypingStatus(chat.chatId, currentUid, currentUserName, false);
       }
     };
-  }, [chat.chatId, currentUid, currentUserName]);
+  }, [chat.chatId, isPersistedChat, currentUid, currentUserName]);
 
-  // Mark chat read ONLY when actively viewing the chat timeline (never during profile/info viewing)
+  // Mark chat read ONLY when persisted and actively viewing the chat timeline
   useEffect(() => {
-    if (activeSubView !== 'chat') return;
+    if (!isPersistedChat || activeSubView !== 'chat') return;
     const lastMsgMs = timestampToMillis(chat.lastMessageAt);
     const myReadMs = timestampToMillis(chat.readCursors?.[currentUid]);
     if (
@@ -359,7 +366,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
 
   const handleDraftChange = (nextVal: string) => {
     setDraft(nextVal);
-    if (isBlockedByMe) return;
+    if (isBlockedByMe || !isPersistedChat) return;
 
     if (nextVal.trim().length > 0) {
       if (!isCurrentlyTypingRef.current) {

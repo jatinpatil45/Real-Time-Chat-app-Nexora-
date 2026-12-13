@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, MessageSquare, Search, Users } from 'lucide-react';
 import { Avatar, Badge, Button, Input } from '../design-system/components';
 import { useAuth } from '../auth/AuthContext';
-import { getOrCreatePrivateChat, searchUsersByUsername } from '../firebase/chatService';
+import { buildPrivateChatId, searchUsersByUsername } from '../firebase/chatService';
 import type { UserProfile } from '../firebase/types';
 
 interface ContactsScreenProps {
-  onOpenChat: (chatId: string) => void;
+  onOpenChat: (chatId: string, peer?: UserProfile) => void;
 }
 
 export const ContactsScreen: React.FC<ContactsScreenProps> = ({ onOpenChat }) => {
@@ -14,7 +14,6 @@ export const ContactsScreen: React.FC<ContactsScreenProps> = ({ onOpenChat }) =>
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<UserProfile[]>([]);
   const [searching, setSearching] = useState(true);
-  const [openingUid, setOpeningUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,18 +45,13 @@ export const ContactsScreen: React.FC<ContactsScreenProps> = ({ onOpenChat }) =>
     };
   }, [query, user]);
 
-  const handleStartPrivateChat = async (target: UserProfile) => {
+  const handleStartPrivateChat = (target: UserProfile) => {
     if (!user) return;
-    setOpeningUid(target.uid);
     setError(null);
-    try {
-      const chatId = await getOrCreatePrivateChat(user.uid, target.uid);
-      onOpenChat(chatId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to open private chat.');
-    } finally {
-      setOpeningUid(null);
-    }
+    // Open the private conversation lazily without creating an empty chat document
+    // in Firestore until the user actually sends their first message.
+    const chatId = buildPrivateChatId(user.uid, target.uid);
+    onOpenChat(chatId, target);
   };
 
   return (
@@ -190,11 +184,10 @@ export const ContactsScreen: React.FC<ContactsScreenProps> = ({ onOpenChat }) =>
                     variant="primary"
                     size="sm"
                     fullWidth
-                    disabled={openingUid === contact.uid}
                     leftIcon={<MessageSquare size={15} />}
                     onClick={() => handleStartPrivateChat(contact)}
                   >
-                    {openingUid === contact.uid ? 'Opening...' : 'Message'}
+                    Message
                   </Button>
                 </div>
               </div>

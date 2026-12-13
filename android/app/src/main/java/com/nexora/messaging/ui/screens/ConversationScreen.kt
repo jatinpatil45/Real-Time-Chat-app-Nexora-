@@ -153,6 +153,7 @@ private fun openAttachmentUrl(context: Context, rawUrl: String) {
 @Composable
 fun ConversationScreen(
     chatId: String,
+    initialPeerUid: String? = null,
     currentUid: String,
     currentUserName: String,
     chatPrefs: UserChatPrefs?,
@@ -184,8 +185,13 @@ fun ConversationScreen(
     var localNotice by remember { mutableStateOf<String?>(null) }
     var lastScrolledMessageId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(chatId, currentUid) {
-        conversationViewModel.bind(chatId, currentUid, readOnly = false)
+    LaunchedEffect(chatId, currentUid, initialPeerUid) {
+        conversationViewModel.bind(
+            chatId = chatId,
+            currentUid = currentUid,
+            readOnly = false,
+            initialPeerUid = initialPeerUid
+        )
     }
 
     DisposableEffect(chatId, currentUid) {

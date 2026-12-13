@@ -312,20 +312,14 @@ class ContactsViewModel(
         }
     }
 
-    fun openPrivateChat(currentUid: String, otherUid: String, onOpened: (String) -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(openingUid = otherUid, errorMessage = null) }
-            runCatching { repository.getOrCreatePrivateChat(currentUid, otherUid) }
-                .onSuccess { chatId ->
-                    _uiState.update { it.copy(openingUid = null) }
-                    onOpened(chatId)
-                }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(openingUid = null, errorMessage = err.localizedMessage)
-                    }
-                }
+    fun openPrivateChat(currentUid: String, otherUid: String, onOpened: (String, String) -> Unit) {
+        if (currentUid.isBlank() || otherUid.isBlank() || currentUid == otherUid) {
+            _uiState.update { it.copy(errorMessage = "Cannot start a private chat with yourself.") }
+            return
         }
+        // Compute deterministic dm_ ID lazily without creating an empty Firestore doc until first message
+        val chatId = ChatRepository.buildPrivateChatId(currentUid, otherUid)
+        onOpened(chatId, otherUid)
     }
 }
 
@@ -459,12 +453,20 @@ class ConversationViewModel(
     private var paginatedCursor: DocumentSnapshot? = null
     private var hasPaginated = false
 
+    private var isPersistedChat = false
+
     /**
      * When readOnly = true (used by Contact Info & Group Info screens), strictly observes
      * chat/member data without ever marking messages read or mutating RTDB/Firestore.
+     * Supports lazy unsent private drafts when initialPeerUid is supplied and chat doc doesn't exist yet.
      */
-    fun bind(chatId: String, currentUid: String, readOnly: Boolean = false) {
-        val key = "$chatId|$currentUid|$readOnly"
+    fun bind(
+        chatId: String,
+        currentUid: String,
+        readOnly: Boolean = false,
+        initialPeerUid: String? = null
+    ) {
+        val key = "$chatId|$currentUid|$readOnly|${initialPeerUid.orEmpty()}"
         if (boundKey == key) return
         boundKey = key
         boundChatId = chatId
@@ -486,18 +488,52 @@ class ConversationViewModel(
         hasPaginated = false
         isCurrentlyTyping = false
         rtdbMembersSynced = false
+        isPersistedChat = false
 
         _uiState.value = ConversationUiState(chatId = chatId, isLoading = true)
+
+        fun startMessagesAndTypingObservers() {
+            if (messagesJob == null) {
+                messagesJob = viewModelScope.launch {
+                    repository.observeLatestMessages(chatId, ChatRepository.MESSAGE_PAGE_SIZE)
+                        .catch { err ->
+                            _uiState.update {
+                                it.copy(isLoading = false, errorMessage = err.localizedMessage)
+                            }
+                        }
+                        .collect { page ->
+                            liveMessages = page.messages
+                            liveOldestCursor = page.oldestSnapshot
+                            _uiState.update { state ->
+                                state.copy(
+                                    messages = mergeMessages(olderMessages, liveMessages),
+                                    isLoading = false,
+                                    hasMore = if (hasPaginated) state.hasMore else page.hasMore,
+                                    errorMessage = null
+                                )
+                            }
+                        }
+                }
+            }
+            if (!readOnly && typingJob == null) {
+                typingJob = viewModelScope.launch {
+                    presenceRepository.observeTyping(chatId, currentUid).collect { names ->
+                        _uiState.update { it.copy(typingNames = names) }
+                    }
+                }
+            }
+        }
 
         chatJob = viewModelScope.launch {
             repository.observeChat(chatId)
                 .catch { err ->
-                    _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.localizedMessage) }
                 }
                 .collect { chat ->
-                    _uiState.update { it.copy(chat = chat) }
                     if (chat != null) {
-                        if (!readOnly && !rtdbMembersSynced && chat.members.isNotEmpty()) {
+                        isPersistedChat = true
+                        _uiState.update { it.copy(chat = chat) }
+                        if (!readOnly && !rtdbMembersSynced && chat.members.isNotEmpty() && chat.hasVisibleActivity) {
                             rtdbMembersSynced = true
                             launch { presenceRepository.syncChatMembersInRtdb(chatId, chat.members) }
                         }
@@ -517,35 +553,26 @@ class ConversationViewModel(
                         }
 
                         subscribeMemberProfilesAndPresence(chat, currentUid)
-                    }
-                }
-        }
-
-        if (!readOnly) {
-            typingJob = viewModelScope.launch {
-                presenceRepository.observeTyping(chatId, currentUid).collect { names ->
-                    _uiState.update { it.copy(typingNames = names) }
-                }
-            }
-        }
-
-        messagesJob = viewModelScope.launch {
-            repository.observeLatestMessages(chatId, ChatRepository.MESSAGE_PAGE_SIZE)
-                .catch { err ->
-                    _uiState.update {
-                        it.copy(isLoading = false, errorMessage = err.localizedMessage)
-                    }
-                }
-                .collect { page ->
-                    liveMessages = page.messages
-                    liveOldestCursor = page.oldestSnapshot
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = mergeMessages(olderMessages, liveMessages),
-                            isLoading = false,
-                            hasMore = if (hasPaginated) state.hasMore else page.hasMore,
-                            errorMessage = null
+                        startMessagesAndTypingObservers()
+                    } else if (!initialPeerUid.isNullOrBlank()) {
+                        // Unsent lazy draft private conversation — no Firestore doc or messages listener yet
+                        val draftMembers = listOf(currentUid, initialPeerUid).sorted()
+                        val draftChat = ChatSummary(
+                            chatId = chatId,
+                            type = "private",
+                            members = draftMembers,
+                            createdBy = currentUid
                         )
+                        _uiState.update {
+                            it.copy(
+                                chat = draftChat,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
+                        subscribeMemberProfilesAndPresence(draftChat, currentUid)
+                    } else {
+                        _uiState.update { it.copy(isLoading = false) }
                     }
                 }
         }
@@ -582,7 +609,7 @@ class ConversationViewModel(
 
     fun onDraftChanged(currentUid: String, currentUserName: String, draft: String) {
         val chatId = _uiState.value.chatId
-        if (chatId.isBlank()) return
+        if (chatId.isBlank() || !isPersistedChat) return
         typingDebounceJob?.cancel()
 
         if (draft.trim().isEmpty()) {

@@ -462,6 +462,15 @@ class ChatRepository(
 
         val trimmed = text.trim()
         val chatRef = firestore.collection("chats").document(chatId)
+
+        // Lazy private chat creation: ensure chats/dm_* exists only when the first message is sent
+        if (chatId.startsWith("dm_") && recipientIds.size == 1) {
+            val existing = chatRef.get().await()
+            if (!existing.exists()) {
+                getOrCreatePrivateChat(senderId, recipientIds.first())
+            }
+        }
+
         val messageRef = chatRef.collection("messages").document()
         val now = FieldValue.serverTimestamp()
 
@@ -537,6 +546,15 @@ class ChatRepository(
         }
 
         val chatRef = firestore.collection("chats").document(chatId)
+
+        // Lazy private chat creation: ensure chats/dm_* exists before uploading/sending the first media message
+        if (chatId.startsWith("dm_") && recipientIds.size == 1) {
+            val existing = chatRef.get().await()
+            if (!existing.exists()) {
+                getOrCreatePrivateChat(senderId, recipientIds.first())
+            }
+        }
+
         val messageRef = chatRef.collection("messages").document()
 
         val (kind, media) = mediaStorage.uploadChatMediaWithProgress(

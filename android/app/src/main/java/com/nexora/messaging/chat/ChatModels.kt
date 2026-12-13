@@ -90,7 +90,11 @@ data class ChatSummary(
     val name: String? = null,
     val description: String = "",
     val photoUrl: String? = null
-)
+) {
+    /** Group chats appear immediately; private 1:1 chats appear only after at least one message exists. */
+    val hasVisibleActivity: Boolean
+        get() = type == "group" || lastMessageAtMillis != null || lastMessage.isNotBlank()
+}
 
 data class MessagePageResult(
     val messages: List<ChatMessage>,

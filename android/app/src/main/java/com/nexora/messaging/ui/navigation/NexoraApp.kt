@@ -79,13 +79,14 @@ object NexoraRoutes {
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
     const val CREATE_GROUP = "create_group"
-    const val CONVERSATION = "conversation/{chatId}"
+    const val CONVERSATION = "conversation/{chatId}?peerUid={peerUid}"
     const val CHAT_INFO = "chat_info/{chatId}"
     const val GROUP_INFO = "group_info/{chatId}"
     const val CHAT_WALLPAPER = "chat_wallpaper/{chatId}"
     const val CHAT_MEDIA = "chat_media/{chatId}"
 
-    fun conversation(chatId: String): String = "conversation/$chatId"
+    fun conversation(chatId: String, peerUid: String = ""): String =
+        if (peerUid.isNotBlank()) "conversation/$chatId?peerUid=$peerUid" else "conversation/$chatId"
     fun chatInfo(chatId: String): String = "chat_info/$chatId"
     fun groupInfo(chatId: String): String = "group_info/$chatId"
     fun chatWallpaper(chatId: String): String = "chat_wallpaper/$chatId"
@@ -335,11 +336,19 @@ fun NexoraApp(
 
                     composable(
                         route = NexoraRoutes.CONVERSATION,
-                        arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+                        arguments = listOf(
+                            navArgument("chatId") { type = NavType.StringType },
+                            navArgument("peerUid") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
                     ) { entry ->
                         val chatId = entry.arguments?.getString("chatId").orEmpty()
+                        val peerUidArg = entry.arguments?.getString("peerUid").orEmpty().ifBlank { null }
                         ConversationScreen(
                             chatId = chatId,
+                            initialPeerUid = peerUidArg,
                             currentUid = uid,
                             currentUserName = currentUserName,
                             chatPrefs = chatListState.chatPrefsById[chatId],
@@ -479,8 +488,8 @@ fun NexoraApp(
                     composable(NexoraRoutes.CONTACTS) {
                         ContactsScreen(
                             currentUid = uid,
-                            onOpenConversation = { chatId ->
-                                navController.navigate(NexoraRoutes.conversation(chatId))
+                            onOpenConversation = { chatId, peerUid ->
+                                navController.navigate(NexoraRoutes.conversation(chatId, peerUid))
                             }
                         )
                     }

@@ -12,6 +12,7 @@ import {
 import { Avatar, Badge, Button, Input } from '../design-system/components';
 import { useTheme } from '../design-system/ThemeContext';
 import { formatChatListTime } from '../firebase/formatTime';
+import { hasChatActivity } from '../firebase/chatService';
 import type {
   ChatDocument,
   ComputedPresence,
@@ -50,14 +51,19 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
   const [filter, setFilter] = useState<FilterTab>('all');
   const { resolvedTheme, toggleTheme } = useTheme();
 
+  const activeChats = useMemo(
+    () => chats.filter((c) => hasChatActivity(c)),
+    [chats],
+  );
+
   const archivedCount = useMemo(
-    () => chats.filter((c) => Boolean(chatPrefsById[c.chatId]?.archived)).length,
-    [chats, chatPrefsById],
+    () => activeChats.filter((c) => Boolean(chatPrefsById[c.chatId]?.archived)).length,
+    [activeChats, chatPrefsById],
   );
 
   const filteredChats = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return chats.filter((chat) => {
+    return activeChats.filter((chat) => {
       const prefs = chatPrefsById[chat.chatId];
       const isArchived = Boolean(prefs?.archived);
       const unread = chat.unreadCounts?.[currentUid] ?? 0;
@@ -81,7 +87,7 @@ export const ChatListPanel: React.FC<ChatListPanelProps> = ({
         (chat.lastMessage || '').toLowerCase().includes(q)
       );
     });
-  }, [chats, chatPrefsById, currentUid, filter, peersByUid, query]);
+  }, [activeChats, chatPrefsById, currentUid, filter, peersByUid, query]);
 
   return (
     <section className="nx-chatlist-panel" aria-label="Conversations">

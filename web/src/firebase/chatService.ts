@@ -48,6 +48,16 @@ export function buildPrivateChatId(uidA: string, uidB: string): string {
   return `dm_${first}_${second}`;
 }
 
+/**
+ * Returns true if a chat should appear in the Messages list and Frequently Contacted:
+ * - Group chats are always shown once created.
+ * - Private 1:1 chats are only shown once at least one message has been exchanged.
+ */
+export function hasChatActivity(chat: Pick<ChatDocument, 'type' | 'lastMessage' | 'lastMessageAt'>): boolean {
+  if (chat.type === 'group') return true;
+  return Boolean(chat.lastMessageAt) || Boolean(chat.lastMessage?.trim());
+}
+
 export function validateMessageText(text: string): string | null {
   const trimmed = text.trim();
   if (!trimmed) {
@@ -472,8 +482,17 @@ export async function sendTextMessage(params: SendTextMessageParams): Promise<st
   if (validationError) throw new Error(validationError);
 
   const trimmed = params.text.trim();
-  const messageRef = doc(collection(db, 'chats', params.chatId, 'messages'));
   const chatRef = doc(db, 'chats', params.chatId);
+
+  // Lazy private chat creation: ensure chats/dm_* exists only when the first message is actually sent
+  if (params.chatId.startsWith('dm_') && params.recipientIds.length === 1) {
+    const existingChat = await getDoc(chatRef);
+    if (!existingChat.exists()) {
+      await getOrCreatePrivateChat(params.senderId, params.recipientIds[0]);
+    }
+  }
+
+  const messageRef = doc(collection(db, 'chats', params.chatId, 'messages'));
   const now = serverTimestamp();
 
   const sanitizedReply: ReplyToSnapshot | null = params.replyTo
@@ -546,6 +565,16 @@ export async function sendMediaMessage(params: {
     throw new Error('Base64 file data cannot be stored in Firestore.');
   }
 
+  const chatRef = doc(db, 'chats', params.chatId);
+
+  // Lazy private chat creation: ensure chats/dm_* exists before uploading/sending the first media message
+  if (params.chatId.startsWith('dm_') && params.recipientIds.length === 1) {
+    const existingChat = await getDoc(chatRef);
+    if (!existingChat.exists()) {
+      await getOrCreatePrivateChat(params.senderId, params.recipientIds[0]);
+    }
+  }
+
   const messageRef = doc(collection(db, 'chats', params.chatId, 'messages'));
   const { kind, media } = await uploadChatMediaWithProgress({
     chatId: params.chatId,
@@ -554,7 +583,6 @@ export async function sendMediaMessage(params: {
     onProgress: params.onProgress,
   });
 
-  const chatRef = doc(db, 'chats', params.chatId);
   const now = serverTimestamp();
 
   const sanitizedReply: ReplyToSnapshot | null = params.replyTo

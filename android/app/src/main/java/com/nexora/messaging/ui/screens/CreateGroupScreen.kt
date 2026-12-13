@@ -152,7 +152,7 @@ fun CreateGroupScreen(
         }
 
         val recencyByUid = mutableMapOf<String, Long>()
-        chats.forEach { chat ->
+        chats.filter { it.hasVisibleActivity }.forEach { chat ->
             val ts = chat.lastMessageAtMillis ?: chat.updatedAtMillis ?: 0L
             chat.members.forEach { memberUid ->
                 if (memberUid != currentUid) {

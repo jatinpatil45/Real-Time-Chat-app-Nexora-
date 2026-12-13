@@ -40,7 +40,7 @@ import com.nexora.messaging.ui.theme.NexoraThemeDefaults
 @Composable
 fun ContactsScreen(
     currentUid: String,
-    onOpenConversation: (String) -> Unit,
+    onOpenConversation: (chatId: String, peerUid: String) -> Unit,
     contactsViewModel: ContactsViewModel = viewModel()
 ) {
     val colors = NexoraThemeDefaults.colors

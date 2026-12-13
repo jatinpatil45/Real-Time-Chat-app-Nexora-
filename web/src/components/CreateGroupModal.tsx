@@ -14,6 +14,7 @@ import { Avatar, Button, Input } from '../design-system/components';
 import {
   createGroupChat,
   generatePendingGroupChatId,
+  hasChatActivity,
   MAX_GROUP_MEMBERS,
   searchUsersByUsername,
 } from '../firebase/chatService';
@@ -113,9 +114,10 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       return d.includes(normalized) || un.includes(normalized);
     };
 
-    // Rank real peers from user's recent chats (sorted by latest activity)
+    // Rank real peers from user's recent chats with actual activity (sorted by latest activity)
     const recencyByUid = new Map<string, number>();
     for (const chat of chats) {
+      if (!hasChatActivity(chat)) continue;
       const ts = timestampToMillis(chat.lastMessageAt) ?? timestampToMillis(chat.updatedAt) ?? 0;
       for (const uid of chat.members) {
         if (uid === currentUid) continue;

@@ -81,12 +81,16 @@ fun ChatListScreen(
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
 
-    val archivedCount = remember(uiState.chats, uiState.chatPrefsById) {
-        uiState.chats.count { uiState.chatPrefsById[it.chatId]?.archived == true }
+    val activeChats = remember(uiState.chats) {
+        uiState.chats.filter { it.hasVisibleActivity }
+    }
+
+    val archivedCount = remember(activeChats, uiState.chatPrefsById) {
+        activeChats.count { uiState.chatPrefsById[it.chatId]?.archived == true }
     }
 
     val filteredChats = remember(
-        uiState.chats,
+        activeChats,
         uiState.peersByUid,
         uiState.chatPrefsById,
         query,
@@ -94,7 +98,7 @@ fun ChatListScreen(
         currentUid
     ) {
         val q = query.trim().lowercase()
-        uiState.chats.filter { chat ->
+        activeChats.filter { chat ->
             val pref = uiState.chatPrefsById[chat.chatId]
             val isArchived = pref?.archived == true
             val unread = chat.unreadCounts[currentUid] ?: 0

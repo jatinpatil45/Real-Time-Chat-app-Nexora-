@@ -25,6 +25,8 @@ import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { useAuth } from '../auth/AuthContext';
 import { mapFirebaseError, resendEmailVerification } from '../firebase/authService';
+import { hasChatActivity } from '../firebase/chatService';
+import type { ChatDocument, UserProfile } from '../firebase/types';
 import {
   subscribeForegroundMessages,
   subscribeServiceWorkerNavigation,
@@ -60,6 +62,10 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const currentUid = user?.uid ?? '';
   const currentUserName = profile?.displayName || user?.displayName || 'You';
   const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [draftPrivateChat, setDraftPrivateChat] = useState<{
+    chatId: string;
+    peer: UserProfile;
+  } | null>(null);
   const [incomingToast, setIncomingToast] = useState<IncomingToast | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
@@ -153,9 +159,43 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
     loading,
   } = useUserChats(user?.uid);
 
-  const selectedChat = route.chatId
-    ? chats.find((c) => c.chatId === route.chatId) ?? null
-    : chats.find((c) => !chatPrefsById[c.chatId]?.archived) ?? chats[0] ?? null;
+  const activeChats = chats.filter((c) => hasChatActivity(c));
+
+  const effectivePeersByUid = draftPrivateChat
+    ? { ...peersByUid, [draftPrivateChat.peer.uid]: peersByUid[draftPrivateChat.peer.uid] ?? draftPrivateChat.peer }
+    : peersByUid;
+
+  const selectedChat: ChatDocument | null = (() => {
+    if (route.chatId) {
+      const existing = chats.find((c) => c.chatId === route.chatId);
+      if (existing) return existing;
+      if (draftPrivateChat && draftPrivateChat.chatId === route.chatId && currentUid) {
+        const members = [currentUid, draftPrivateChat.peer.uid].sort();
+        const nowPlaceholder = { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 };
+        return {
+          chatId: draftPrivateChat.chatId,
+          type: 'private',
+          members,
+          lastMessage: '',
+          lastMessageType: null,
+          lastMessageSenderId: null,
+          lastMessageAt: null,
+          unreadCounts: { [members[0]]: 0, [members[1]]: 0 },
+          deliveredCursors: {},
+          readCursors: {},
+          createdBy: currentUid,
+          createdAt: nowPlaceholder,
+          updatedAt: nowPlaceholder,
+        };
+      }
+      return null;
+    }
+    return (
+      activeChats.find((c) => !chatPrefsById[c.chatId]?.archived) ??
+      activeChats[0] ??
+      null
+    );
+  })();
 
   const activeChatIdRef = useRef<string | null>(null);
   activeChatIdRef.current = route.section === 'messages' ? selectedChat?.chatId ?? null : null;
@@ -316,7 +356,8 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
                 currentUid={currentUid}
                 currentUserName={currentUserName}
                 chat={selectedChat}
-                peersByUid={peersByUid}
+                isPersistedChat={chats.some((c) => c.chatId === selectedChat.chatId)}
+                peersByUid={effectivePeersByUid}
                 presenceByUid={presenceByUid}
                 chatPrefs={chatPrefsById[selectedChat.chatId]}
                 blockedUids={blockedUids}
@@ -364,7 +405,14 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
         )}
 
         {route.section === 'contacts' && (
-          <ContactsScreen onOpenChat={(chatId) => onNavigate('messages', chatId)} />
+          <ContactsScreen
+            onOpenChat={(chatId, peer) => {
+              if (peer) {
+                setDraftPrivateChat({ chatId, peer });
+              }
+              onNavigate('messages', chatId);
+            }}
+          />
         )}
 
         {route.section === 'profile' && (
