@@ -637,7 +637,7 @@ class ChatRepository(
     }
 
     // ============================================================================
-    // PHASE 4 — PER-USER CHAT PREFERENCES (PIN, ARCHIVE, MUTE) & BLOCKING
+    // PHASE 4 & CUSTOMIZATION — PER-USER CHAT PREFERENCES, WALLPAPERS, CLEAR & REPORTS
     // ============================================================================
     fun observeUserChatPrefs(uid: String): Flow<Map<String, UserChatPrefs>> = callbackFlow {
         val registration = firestore.collection("users")
@@ -650,7 +650,12 @@ class ChatRepository(
                         chatId = d.getString("chatId") ?: d.id,
                         pinned = d.getBoolean("pinned") ?: false,
                         archived = d.getBoolean("archived") ?: false,
-                        muted = d.getBoolean("muted") ?: false
+                        muted = d.getBoolean("muted") ?: false,
+                        wallpaperType = d.getString("wallpaperType") ?: "default",
+                        wallpaperColor = d.getString("wallpaperColor"),
+                        wallpaperImageUrl = d.getString("wallpaperImageUrl"),
+                        wallpaperUpdatedAtMillis = d.getTimestamp("wallpaperUpdatedAt")?.toDate()?.time,
+                        clearedAtMillis = d.getTimestamp("clearedAt")?.toDate()?.time
                     )
                 }
                 trySend(map)
@@ -666,20 +671,311 @@ class ChatRepository(
         archived: Boolean? = null,
         muted: Boolean? = null
     ) {
+        val payload = mutableMapOf<String, Any?>(
+            "chatId" to chatId,
+            "pinned" to (pinned ?: current?.pinned ?: false),
+            "archived" to (archived ?: current?.archived ?: false),
+            "muted" to (muted ?: current?.muted ?: false),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        // Preserve per-chat wallpaper & clearedAt when toggling pin/archive/mute
+        if (current != null) {
+            payload["wallpaperType"] = current.wallpaperType
+            payload["wallpaperColor"] = current.wallpaperColor
+            payload["wallpaperImageUrl"] = current.wallpaperImageUrl
+            current.wallpaperUpdatedAtMillis?.let {
+                payload["wallpaperUpdatedAt"] = Timestamp(java.util.Date(it))
+            }
+            current.clearedAtMillis?.let {
+                payload["clearedAt"] = Timestamp(java.util.Date(it))
+            }
+        }
         firestore.collection("users")
             .document(uid)
             .collection("chatPrefs")
             .document(chatId)
-            .set(
-                mapOf(
-                    "chatId" to chatId,
-                    "pinned" to (pinned ?: current?.pinned ?: false),
-                    "archived" to (archived ?: current?.archived ?: false),
-                    "muted" to (muted ?: current?.muted ?: false),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            .set(payload)
+            .await()
+    }
+
+    suspend fun updateChatWallpaper(
+        uid: String,
+        chatId: String,
+        current: UserChatPrefs?,
+        wallpaperType: String,
+        wallpaperColor: String?,
+        wallpaperImageUrl: String?
+    ) {
+        if (!wallpaperImageUrl.isNullOrBlank() && base64Regex.containsMatchIn(wallpaperImageUrl)) {
+            throw IllegalArgumentException("Base64 wallpaper images cannot be stored in Firestore.")
+        }
+        val now = FieldValue.serverTimestamp()
+        val payload = mutableMapOf<String, Any?>(
+            "chatId" to chatId,
+            "pinned" to (current?.pinned ?: false),
+            "archived" to (current?.archived ?: false),
+            "muted" to (current?.muted ?: false),
+            "wallpaperType" to wallpaperType,
+            "wallpaperColor" to wallpaperColor,
+            "wallpaperImageUrl" to wallpaperImageUrl,
+            "wallpaperUpdatedAt" to now,
+            "updatedAt" to now
+        )
+        current?.clearedAtMillis?.let {
+            payload["clearedAt"] = Timestamp(java.util.Date(it))
+        }
+        firestore.collection("users")
+            .document(uid)
+            .collection("chatPrefs")
+            .document(chatId)
+            .set(payload)
+            .await()
+    }
+
+    suspend fun uploadCustomChatWallpaper(
+        uid: String,
+        chatId: String,
+        current: UserChatPrefs?,
+        bytes: ByteArray,
+        rawMimeType: String?,
+        onProgress: (Int) -> Unit = {}
+    ): String {
+        val downloadUrl = mediaStorage.uploadChatWallpaperWithProgress(
+            uid = uid,
+            chatId = chatId,
+            bytes = bytes,
+            rawMimeType = rawMimeType,
+            onProgress = onProgress
+        )
+        updateChatWallpaper(
+            uid = uid,
+            chatId = chatId,
+            current = current,
+            wallpaperType = "custom",
+            wallpaperColor = null,
+            wallpaperImageUrl = downloadUrl
+        )
+        return downloadUrl
+    }
+
+    suspend fun resetChatWallpaper(
+        uid: String,
+        chatId: String,
+        current: UserChatPrefs?
+    ) {
+        updateChatWallpaper(
+            uid = uid,
+            chatId = chatId,
+            current = current,
+            wallpaperType = "default",
+            wallpaperColor = null,
+            wallpaperImageUrl = null
+        )
+    }
+
+    suspend fun clearChatForUser(
+        uid: String,
+        chatId: String,
+        current: UserChatPrefs?
+    ) {
+        val now = FieldValue.serverTimestamp()
+        val payload = mutableMapOf<String, Any?>(
+            "chatId" to chatId,
+            "pinned" to (current?.pinned ?: false),
+            "archived" to (current?.archived ?: false),
+            "muted" to (current?.muted ?: false),
+            "clearedAt" to now,
+            "updatedAt" to now
+        )
+        if (current != null) {
+            payload["wallpaperType"] = current.wallpaperType
+            payload["wallpaperColor"] = current.wallpaperColor
+            payload["wallpaperImageUrl"] = current.wallpaperImageUrl
+            current.wallpaperUpdatedAtMillis?.let {
+                payload["wallpaperUpdatedAt"] = Timestamp(java.util.Date(it))
+            }
+        }
+        firestore.collection("users")
+            .document(uid)
+            .collection("chatPrefs")
+            .document(chatId)
+            .set(payload)
+            .await()
+    }
+
+    suspend fun reportUser(
+        reporterUid: String,
+        reportedUid: String,
+        chatId: String?,
+        reason: String
+    ) {
+        val clean = reason.trim()
+        require(clean.length in 3..500) { "Please provide a report reason (3–500 characters)." }
+        require(!base64Regex.containsMatchIn(clean)) { "Invalid report text." }
+        val ref = firestore.collection("reports").document()
+        ref.set(
+            mapOf(
+                "reportId" to ref.id,
+                "reporterUid" to reporterUid,
+                "reportedUid" to reportedUid,
+                "chatId" to chatId,
+                "reason" to clean,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    // ============================================================================
+    // SHARED MEDIA, LINKS AND DOCUMENTS QUERIES (Source of Truth: chats/{chatId}/messages)
+    // ============================================================================
+    private val urlRegex = Regex("\\b((?:https?://|www\\.)[^\\s<>\"'`\\)\\]]+)", RegexOption.IGNORE_CASE)
+
+    private fun normalizeSafeUrl(raw: String): String? {
+        val trimmed = raw.trimEnd('.', ',', '!', '?', ';', ':')
+        val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        return runCatching {
+            val uri = android.net.Uri.parse(withScheme)
+            val scheme = uri.scheme?.lowercase()
+            if ((scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()) {
+                withScheme
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun extractLinksFromMessage(msg: ChatMessage): List<SharedLinkItem> {
+        if (msg.deleted || msg.text.isBlank()) return emptyList()
+        val seen = mutableSetOf<String>()
+        val items = mutableListOf<SharedLinkItem>()
+        urlRegex.findAll(msg.text).forEachIndexed { idx, match ->
+            val safe = normalizeSafeUrl(match.value) ?: return@forEachIndexed
+            if (!seen.add(safe)) return@forEachIndexed
+            val uri = android.net.Uri.parse(safe)
+            val domain = uri.host.orEmpty().removePrefix("www.")
+            val path = uri.path?.takeIf { it.isNotBlank() && it != "/" }.orEmpty()
+            val title = if (path.isNotEmpty()) "$domain${path.take(48)}" else domain
+            items.add(
+                SharedLinkItem(
+                    id = "${msg.messageId}_link_$idx",
+                    url = safe,
+                    domain = domain,
+                    title = title,
+                    messageId = msg.messageId,
+                    senderId = msg.senderId,
+                    messageText = msg.text,
+                    createdAtMillis = msg.createdAtMillis
                 )
             )
-            .await()
+        }
+        return items
+    }
+
+    suspend fun fetchChatMediaPage(
+        chatId: String,
+        clearedAtMillis: Long? = null,
+        afterCursor: DocumentSnapshot? = null,
+        pageSize: Long = 30L
+    ): MessagePageResult {
+        var q: Query = firestore.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .whereEqualTo("deleted", false)
+            .whereIn("type", listOf("image", "video"))
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(pageSize)
+        if (afterCursor != null) {
+            q = q.startAfter(afterCursor)
+        }
+        val docs = q.get().await().documents
+        val items = docs.mapNotNull { it.toChatMessage() }
+            .filter { m ->
+                !m.media?.url.isNullOrBlank() &&
+                    (clearedAtMillis == null || (m.createdAtMillis ?: Long.MAX_VALUE) > clearedAtMillis)
+            }
+        return MessagePageResult(
+            messages = items,
+            oldestSnapshot = docs.lastOrNull(),
+            hasMore = docs.size >= pageSize
+        )
+    }
+
+    suspend fun fetchChatDocumentsPage(
+        chatId: String,
+        clearedAtMillis: Long? = null,
+        afterCursor: DocumentSnapshot? = null,
+        pageSize: Long = 30L
+    ): MessagePageResult {
+        var q: Query = firestore.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .whereEqualTo("deleted", false)
+            .whereEqualTo("type", "document")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(pageSize)
+        if (afterCursor != null) {
+            q = q.startAfter(afterCursor)
+        }
+        val docs = q.get().await().documents
+        val items = docs.mapNotNull { it.toChatMessage() }
+            .filter { m ->
+                !m.media?.url.isNullOrBlank() &&
+                    (clearedAtMillis == null || (m.createdAtMillis ?: Long.MAX_VALUE) > clearedAtMillis)
+            }
+        return MessagePageResult(
+            messages = items,
+            oldestSnapshot = docs.lastOrNull(),
+            hasMore = docs.size >= pageSize
+        )
+    }
+
+    suspend fun fetchChatLinksPage(
+        chatId: String,
+        clearedAtMillis: Long? = null,
+        afterCursor: DocumentSnapshot? = null,
+        pageSize: Long = 80L
+    ): LinkPageResult {
+        var q: Query = firestore.collection("chats")
+            .document(chatId)
+            .collection("messages")
+            .whereEqualTo("deleted", false)
+            .whereEqualTo("type", "text")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(pageSize)
+        if (afterCursor != null) {
+            q = q.startAfter(afterCursor)
+        }
+        val docs = q.get().await().documents
+        val items = mutableListOf<SharedLinkItem>()
+        docs.mapNotNull { it.toChatMessage() }.forEach { m ->
+            if (clearedAtMillis == null || (m.createdAtMillis ?: Long.MAX_VALUE) > clearedAtMillis) {
+                items.addAll(extractLinksFromMessage(m))
+            }
+        }
+        return LinkPageResult(
+            items = items,
+            lastSnapshot = docs.lastOrNull(),
+            hasMore = docs.size >= pageSize
+        )
+    }
+
+    suspend fun fetchChatSharedOverview(
+        chatId: String,
+        clearedAtMillis: Long? = null
+    ): ChatSharedOverview {
+        val media = fetchChatMediaPage(chatId, clearedAtMillis, null, 40L)
+        val docs = fetchChatDocumentsPage(chatId, clearedAtMillis, null, 40L)
+        val links = fetchChatLinksPage(chatId, clearedAtMillis, null, 100L)
+        return ChatSharedOverview(
+            mediaPreview = media.messages.take(12),
+            mediaCount = media.messages.size,
+            linksCount = links.items.size,
+            docsCount = docs.messages.size
+        )
     }
 
     fun observeBlockedUsers(uid: String): Flow<Set<String>> = callbackFlow {
@@ -801,6 +1097,7 @@ class ChatRepository(
 
     private fun DocumentSnapshot.toUserProfile(): UserProfile? {
         if (!exists()) return null
+        val settings = get("settings") as? Map<*, *>
         return UserProfile(
             uid = getString("uid") ?: id,
             username = getString("username").orEmpty(),
@@ -809,6 +1106,9 @@ class ChatRepository(
             email = getString("email").orEmpty(),
             photoUrl = getString("photoUrl"),
             bio = getString("bio").orEmpty(),
+            readReceiptsEnabled = (settings?.get("readReceipts") as? Boolean) ?: true,
+            lastSeenVisibility = (settings?.get("lastSeenVisibility") as? String) ?: "everyone",
+            notificationsEnabled = (settings?.get("notificationsEnabled") as? Boolean) ?: true,
             createdAtMillis = getTimestamp("createdAt")?.toDate()?.time,
             updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time,
             lastSeenMillis = getTimestamp("lastSeen")?.toDate()?.time

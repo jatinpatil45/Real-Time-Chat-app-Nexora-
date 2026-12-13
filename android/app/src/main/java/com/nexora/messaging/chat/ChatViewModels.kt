@@ -138,6 +138,80 @@ class ChatListViewModel(
         }
     }
 
+    fun updateChatWallpaper(
+        chatId: String,
+        wallpaperType: String,
+        wallpaperColor: String?,
+        wallpaperImageUrl: String?,
+        onDone: (Result<Unit>) -> Unit = {}
+    ) {
+        val uid = activeUid ?: return
+        val current = _uiState.value.chatPrefsById[chatId]
+        viewModelScope.launch {
+            val res = runCatching {
+                repository.updateChatWallpaper(
+                    uid = uid,
+                    chatId = chatId,
+                    current = current,
+                    wallpaperType = wallpaperType,
+                    wallpaperColor = wallpaperColor,
+                    wallpaperImageUrl = wallpaperImageUrl
+                )
+            }
+            onDone(res)
+        }
+    }
+
+    fun uploadCustomChatWallpaper(
+        chatId: String,
+        bytes: ByteArray,
+        mimeType: String?,
+        onProgress: (Int) -> Unit = {},
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val uid = activeUid ?: return
+        val current = _uiState.value.chatPrefsById[chatId]
+        viewModelScope.launch {
+            val res = runCatching {
+                repository.uploadCustomChatWallpaper(
+                    uid = uid,
+                    chatId = chatId,
+                    current = current,
+                    bytes = bytes,
+                    rawMimeType = mimeType,
+                    onProgress = onProgress
+                )
+            }
+            onDone(res)
+        }
+    }
+
+    fun resetChatWallpaper(chatId: String, onDone: (Result<Unit>) -> Unit = {}) {
+        val uid = activeUid ?: return
+        val current = _uiState.value.chatPrefsById[chatId]
+        viewModelScope.launch {
+            val res = runCatching { repository.resetChatWallpaper(uid, chatId, current) }
+            onDone(res)
+        }
+    }
+
+    fun clearChatForUser(chatId: String, onDone: (Result<Unit>) -> Unit = {}) {
+        val uid = activeUid ?: return
+        val current = _uiState.value.chatPrefsById[chatId]
+        viewModelScope.launch {
+            val res = runCatching { repository.clearChatForUser(uid, chatId, current) }
+            onDone(res)
+        }
+    }
+
+    fun reportUser(reportedUid: String, chatId: String?, reason: String, onDone: (Result<Unit>) -> Unit = {}) {
+        val uid = activeUid ?: return
+        viewModelScope.launch {
+            val res = runCatching { repository.reportUser(uid, reportedUid, chatId, reason) }
+            onDone(res)
+        }
+    }
+
     private fun sortChats(
         chats: List<ChatSummary>,
         prefsMap: Map<String, UserChatPrefs>
@@ -371,8 +445,12 @@ class ConversationViewModel(
     private var paginatedCursor: DocumentSnapshot? = null
     private var hasPaginated = false
 
-    fun bind(chatId: String, currentUid: String) {
-        val key = "$chatId|$currentUid"
+    /**
+     * When readOnly = true (used by Contact Info & Group Info screens), strictly observes
+     * chat/member data without ever marking messages read or mutating RTDB/Firestore.
+     */
+    fun bind(chatId: String, currentUid: String, readOnly: Boolean = false) {
+        val key = "$chatId|$currentUid|$readOnly"
         if (boundKey == key) return
         boundKey = key
         boundChatId = chatId
@@ -405,21 +483,23 @@ class ConversationViewModel(
                 .collect { chat ->
                     _uiState.update { it.copy(chat = chat) }
                     if (chat != null) {
-                        if (!rtdbMembersSynced && chat.members.isNotEmpty()) {
+                        if (!readOnly && !rtdbMembersSynced && chat.members.isNotEmpty()) {
                             rtdbMembersSynced = true
                             launch { presenceRepository.syncChatMembersInRtdb(chatId, chat.members) }
                         }
 
-                        val unread = chat.unreadCounts[currentUid] ?: 0
-                        val lastMs = chat.lastMessageAtMillis ?: 0L
-                        val myReadMs = chat.readCursors[currentUid] ?: 0L
-                        val needsReadCursor = chat.lastMessageSenderId != null &&
-                            chat.lastMessageSenderId != currentUid &&
-                            lastMs > 0L &&
-                            myReadMs < lastMs
+                        if (!readOnly) {
+                            val unread = chat.unreadCounts[currentUid] ?: 0
+                            val lastMs = chat.lastMessageAtMillis ?: 0L
+                            val myReadMs = chat.readCursors[currentUid] ?: 0L
+                            val needsReadCursor = chat.lastMessageSenderId != null &&
+                                chat.lastMessageSenderId != currentUid &&
+                                lastMs > 0L &&
+                                myReadMs < lastMs
 
-                        if (unread > 0 || needsReadCursor) {
-                            launch { runCatching { repository.markChatAsRead(chatId, currentUid) } }
+                            if (unread > 0 || needsReadCursor) {
+                                launch { runCatching { repository.markChatAsRead(chatId, currentUid) } }
+                            }
                         }
 
                         subscribeMemberProfilesAndPresence(chat, currentUid)
@@ -427,9 +507,11 @@ class ConversationViewModel(
                 }
         }
 
-        typingJob = viewModelScope.launch {
-            presenceRepository.observeTyping(chatId, currentUid).collect { names ->
-                _uiState.update { it.copy(typingNames = names) }
+        if (!readOnly) {
+            typingJob = viewModelScope.launch {
+                presenceRepository.observeTyping(chatId, currentUid).collect { names ->
+                    _uiState.update { it.copy(typingNames = names) }
+                }
             }
         }
 
@@ -772,6 +854,28 @@ class ConversationViewModel(
                 .onFailure { err -> _uiState.update { it.copy(errorMessage = err.localizedMessage) } }
         }
     }
+
+    suspend fun fetchSharedOverview(chatId: String, clearedAtMillis: Long?): ChatSharedOverview {
+        return repository.fetchChatSharedOverview(chatId, clearedAtMillis)
+    }
+
+    suspend fun fetchMediaPage(
+        chatId: String,
+        clearedAtMillis: Long?,
+        cursor: DocumentSnapshot?
+    ): MessagePageResult = repository.fetchChatMediaPage(chatId, clearedAtMillis, cursor)
+
+    suspend fun fetchDocumentsPage(
+        chatId: String,
+        clearedAtMillis: Long?,
+        cursor: DocumentSnapshot?
+    ): MessagePageResult = repository.fetchChatDocumentsPage(chatId, clearedAtMillis, cursor)
+
+    suspend fun fetchLinksPage(
+        chatId: String,
+        clearedAtMillis: Long?,
+        cursor: DocumentSnapshot?
+    ): LinkPageResult = repository.fetchChatLinksPage(chatId, clearedAtMillis, cursor)
 
     suspend fun searchUsersForGroup(query: String, currentUid: String): List<UserProfile> {
         return repository.searchUsersByUsername(query, currentUid)

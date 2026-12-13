@@ -165,6 +165,36 @@ class MediaStorageRepository(
         return com.nexora.messaging.firebase.FirebaseEmulatorConfig.canonicalizeUploadedUrl(rawUrl)
     }
 
+    /**
+     * Uploads a private per-user chat wallpaper image to Firebase Storage
+     * under wallpapers/{uid}/{chatId}/wp_{timestamp}.{ext} (JPEG/PNG/WebP, 10 MB max).
+     */
+    suspend fun uploadChatWallpaperWithProgress(
+        uid: String,
+        chatId: String,
+        bytes: ByteArray,
+        rawMimeType: String?,
+        onProgress: (Int) -> Unit = {}
+    ): String {
+        val mimeType = resolveMimeType("wallpaper.jpg", rawMimeType)
+        if (mimeType !in AVATAR_MIME_TYPES) {
+            throw IllegalArgumentException("Wallpaper image must be a JPEG, PNG, or WebP file.")
+        }
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_IMAGE_BYTES) {
+            throw IllegalArgumentException("Wallpaper image must be 10 MB or smaller.")
+        }
+
+        val ext = when (mimeType) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val safeChatId = chatId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val path = "wallpapers/$uid/$safeChatId/wp_${System.currentTimeMillis()}.$ext"
+        val rawUrl = uploadBytesWithProgress(path, bytes, mimeType, onProgress)
+        return com.nexora.messaging.firebase.FirebaseEmulatorConfig.canonicalizeUploadedUrl(rawUrl)
+    }
+
     private suspend fun uploadBytesWithProgress(
         storagePath: String,
         bytes: ByteArray,
