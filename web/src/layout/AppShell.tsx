@@ -471,6 +471,9 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
       {showCreateGroup && currentUid && (
         <CreateGroupModal
           currentUid={currentUid}
+          chats={chats}
+          peersByUid={peersByUid}
+          presenceByUid={presenceByUid}
           onClose={() => setShowCreateGroup(false)}
           onCreated={(chatId) => {
             setShowCreateGroup(false);

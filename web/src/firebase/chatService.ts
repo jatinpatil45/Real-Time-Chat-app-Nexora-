@@ -62,27 +62,50 @@ export function validateMessageText(text: string): string | null {
   return null;
 }
 
+export const MAX_GROUP_MEMBERS = 256;
+
 export async function searchUsersByUsername(
   searchText: string,
   excludeUid: string,
 ): Promise<UserProfile[]> {
-  const prefix = searchText.trim().replace(/^@/, '').toLowerCase();
+  const cleaned = searchText.trim();
+  const normalized = cleaned.replace(/^@/, '').toLowerCase();
   const usersRef = collection(db, 'users');
 
-  const q = prefix
-    ? query(
+  // Query directory (up to 100 registered users) + prefix username match so searching by
+  // display name OR @username works dynamically without exposing private email/phone fields.
+  const queries = [query(usersRef, orderBy('usernameLower', 'asc'), limit(100))];
+  if (normalized) {
+    queries.push(
+      query(
         usersRef,
-        where('usernameLower', '>=', prefix),
-        where('usernameLower', '<=', `${prefix}\uf8ff`),
+        where('usernameLower', '>=', normalized),
+        where('usernameLower', '<=', `${normalized}\uf8ff`),
         orderBy('usernameLower', 'asc'),
-        limit(25),
-      )
-    : query(usersRef, orderBy('usernameLower', 'asc'), limit(25));
+        limit(50),
+      ),
+    );
+  }
 
-  const snap = await getDocs(q);
-  return snap.docs
-    .map((d) => d.data() as UserProfile)
-    .filter((u) => u.uid !== excludeUid);
+  const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+  const byUid = new Map<string, UserProfile>();
+  for (const snap of snaps) {
+    for (const d of snap.docs) {
+      const profile = d.data() as UserProfile;
+      if (profile.uid && profile.uid !== excludeUid) {
+        byUid.set(profile.uid, profile);
+      }
+    }
+  }
+
+  const all = Array.from(byUid.values());
+  if (!normalized) return all;
+
+  return all.filter((u) => {
+    const uname = (u.usernameLower || u.username || '').toLowerCase();
+    const dname = (u.displayName || '').toLowerCase();
+    return uname.includes(normalized) || dname.includes(normalized);
+  });
 }
 
 /**
@@ -130,12 +153,18 @@ export async function getOrCreatePrivateChat(
 // ============================================================================
 // PHASE 5 — GROUP CHAT MANAGEMENT
 // ============================================================================
+export function generatePendingGroupChatId(): string {
+  const rawId = doc(collection(db, 'chats')).id;
+  return `grp_${rawId}`;
+}
+
 export async function createGroupChat(params: {
   creatorUid: string;
   name: string;
   description?: string;
   memberUids: string[];
   avatarFile?: File | null;
+  pendingChatId?: string;
   onProgress?: (percent: number) => void;
 }): Promise<string> {
   const cleanName = params.name.trim();
@@ -147,39 +176,62 @@ export async function createGroupChat(params: {
     throw new Error('Group description must be 500 characters or fewer.');
   }
 
-  const uniqueMembers = Array.from(new Set([params.creatorUid, ...params.memberUids]));
+  const cleanedMembers = params.memberUids
+    .map((id) => id.trim())
+    .filter((id) => Boolean(id) && id !== params.creatorUid);
+  const uniqueMembers = Array.from(new Set([params.creatorUid, ...cleanedMembers]));
   if (uniqueMembers.length < 2) {
-    throw new Error('Select at least one other member to create a group.');
+    throw new Error('Select at least one other participant to create a group.');
+  }
+  if (uniqueMembers.length > MAX_GROUP_MEMBERS) {
+    throw new Error(`Groups can have at most ${MAX_GROUP_MEMBERS} members.`);
   }
 
-  const rawId = doc(collection(db, 'chats')).id;
-  const chatId = `grp_${rawId}`;
+  const chatId = params.pendingChatId?.startsWith('grp_')
+    ? params.pendingChatId
+    : generatePendingGroupChatId();
   const chatRef = doc(db, 'chats', chatId);
-  const now = serverTimestamp();
+  const creatorPrefsRef = doc(db, 'users', params.creatorUid, 'chatPrefs', chatId);
 
   const unreadCounts: Record<string, number> = {};
   for (const uid of uniqueMembers) {
     unreadCounts[uid] = 0;
   }
 
-  await setDoc(chatRef, {
-    chatId,
-    type: 'group',
-    members: uniqueMembers,
-    adminIds: [params.creatorUid],
-    name: cleanName,
-    description: cleanDesc,
-    photoUrl: null,
-    lastMessage: `Group "${cleanName}" created`,
-    lastMessageType: 'system',
-    lastMessageSenderId: params.creatorUid,
-    lastMessageAt: now,
-    unreadCounts,
-    deliveredCursors: {},
-    readCursors: {},
-    createdBy: params.creatorUid,
-    createdAt: now,
-    updatedAt: now,
+  // Idempotent atomic transaction prevents duplicate group creation on double-tap/retry
+  // and initializes the creator's chatPrefs entry alongside the group document.
+  await runTransaction(db, async (tx) => {
+    const existing = await tx.get(chatRef);
+    if (existing.exists()) return;
+
+    const now = serverTimestamp();
+    tx.set(chatRef, {
+      chatId,
+      type: 'group',
+      members: uniqueMembers,
+      adminIds: [params.creatorUid],
+      name: cleanName,
+      description: cleanDesc,
+      photoUrl: null,
+      lastMessage: `Group "${cleanName}" created`,
+      lastMessageType: 'system',
+      lastMessageSenderId: params.creatorUid,
+      lastMessageAt: now,
+      unreadCounts,
+      deliveredCursors: {},
+      readCursors: {},
+      createdBy: params.creatorUid,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    tx.set(creatorPrefsRef, {
+      chatId,
+      pinned: false,
+      archived: false,
+      muted: false,
+      updatedAt: now,
+    });
   });
 
   await syncChatMembersInRtdb(chatId, uniqueMembers);

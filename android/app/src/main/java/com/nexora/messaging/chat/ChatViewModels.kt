@@ -346,6 +346,8 @@ class CreateGroupViewModel(
     val uiState: StateFlow<CreateGroupUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var pendingGroupId: String = repository.generatePendingGroupChatId()
+    private var creationInFlight = false
 
     fun search(query: String, currentUid: String) {
         _uiState.update { it.copy(searchQuery = query, isSearching = true, errorMessage = null) }
@@ -363,6 +365,10 @@ class CreateGroupViewModel(
         }
     }
 
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     fun createGroup(
         creatorUid: String,
         name: String,
@@ -372,6 +378,8 @@ class CreateGroupViewModel(
         avatarMimeType: String?,
         onCreated: (String) -> Unit
     ) {
+        if (creationInFlight) return
+        creationInFlight = true
         viewModelScope.launch {
             _uiState.update { it.copy(isCreating = true, uploadProgress = null, errorMessage = null) }
             runCatching {
@@ -382,14 +390,18 @@ class CreateGroupViewModel(
                     memberUids = memberUids,
                     avatarBytes = avatarBytes,
                     avatarMimeType = avatarMimeType,
+                    pendingChatId = pendingGroupId,
                     onProgress = { pct -> _uiState.update { it.copy(uploadProgress = pct) } }
                 )
             }
                 .onSuccess { chatId ->
+                    creationInFlight = false
+                    pendingGroupId = repository.generatePendingGroupChatId()
                     _uiState.update { it.copy(isCreating = false, uploadProgress = null) }
                     onCreated(chatId)
                 }
                 .onFailure { err ->
+                    creationInFlight = false
                     _uiState.update {
                         it.copy(
                             isCreating = false,

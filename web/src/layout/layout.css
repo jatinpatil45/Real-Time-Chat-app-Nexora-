@@ -944,6 +944,294 @@
   gap: 14px;
 }
 
+/* ============================================================================
+ * WhatsApp-Inspired Two-Step Create Group Flow
+ * ============================================================================ */
+.nx-group-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background-color: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.nx-group-sheet {
+  width: 100%;
+  max-width: 540px;
+  height: min(86vh, 720px);
+  background-color: var(--nx-bg-panel);
+  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-radius-xl);
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nx-group-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background-color: var(--nx-bg-panel);
+  border-bottom: 1px solid var(--nx-border);
+  flex-shrink: 0;
+}
+
+.nx-group-search-pill {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px 0 14px;
+  border-radius: var(--nx-radius-pill);
+  background-color: var(--nx-bg-elevated);
+  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: border-color var(--nx-transition), background-color var(--nx-transition);
+}
+
+.nx-group-search-pill:focus-within {
+  border-color: var(--nx-brand);
+}
+
+.nx-group-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--nx-text-primary);
+}
+
+.nx-group-search-input::placeholder {
+  color: var(--nx-text-muted);
+}
+
+/* Selected Participants Circular Avatar Tray */
+.nx-group-selected-tray {
+  flex-shrink: 0;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--nx-border);
+  background-color: var(--nx-bg-panel);
+}
+
+.nx-group-selected-scroll {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.nx-group-selected-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 64px;
+  flex-shrink: 0;
+  animation: nx-chip-pop 160ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes nx-chip-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.nx-group-selected-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.nx-group-selected-remove {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--nx-bg-panel);
+  background-color: var(--nx-text-secondary);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.nx-group-selected-remove:hover {
+  background-color: var(--nx-danger);
+  transform: scale(1.08);
+}
+
+.nx-group-selected-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--nx-text-primary);
+  max-width: 64px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+/* Contact List & Categorized Sections */
+.nx-group-list-scroll {
+  flex: 1;
+  overflow-y: auto;
+  background-color: var(--nx-bg-panel);
+  padding-bottom: 12px;
+}
+
+.nx-group-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.nx-group-section + .nx-group-section {
+  border-top: 1px solid var(--nx-border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.nx-group-section-title {
+  padding: 12px 18px 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--nx-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.nx-group-user-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--nx-transition);
+}
+
+.nx-group-user-row:hover {
+  background-color: var(--nx-bg-hover);
+}
+
+.nx-group-user-row[data-selected='true'] {
+  background-color: var(--nx-brand-container);
+}
+
+.nx-group-check-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--nx-border);
+  background-color: transparent;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 150ms ease;
+}
+
+.nx-group-check-circle[data-selected='true'] {
+  border-color: var(--nx-brand);
+  background-color: var(--nx-brand);
+}
+
+/* Step 2: Group Details Body */
+.nx-group-details-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background-color: var(--nx-bg-canvas);
+}
+
+.nx-group-photo-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border-radius: var(--nx-radius-lg);
+  background-color: var(--nx-bg-panel);
+  border: 1px solid var(--nx-border);
+}
+
+.nx-group-avatar-picker {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nx-group-avatar-cam-badge {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--nx-bg-panel);
+  background-color: var(--nx-brand);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nx-group-preview-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.nx-group-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background-color: var(--nx-bg-panel);
+  border-top: 1px solid var(--nx-border);
+}
+
+@media (max-width: 767px) {
+  .nx-group-overlay {
+    padding: 0;
+  }
+
+  .nx-group-sheet {
+    max-width: 100%;
+    height: 100vh;
+    border-radius: 0;
+    border: none;
+  }
+}
+
 /* Full Page Panels (Contacts, Profile, Settings) */
 .nx-page-panel {
   flex: 1;

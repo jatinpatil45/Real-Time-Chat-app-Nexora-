@@ -18,6 +18,7 @@ class ChatRepository(
 ) {
     companion object {
         const val MESSAGE_PAGE_SIZE = 25L
+        const val MAX_GROUP_MEMBERS = 256
         private val base64Regex = Regex(
             "data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,",
             RegexOption.IGNORE_CASE
@@ -40,25 +41,45 @@ class ChatRepository(
     }
 
     suspend fun searchUsersByUsername(searchText: String, excludeUid: String): List<UserProfile> {
-        val prefix = searchText.trim().removePrefix("@").lowercase()
+        val normalized = searchText.trim().removePrefix("@").lowercase()
         val usersCol = firestore.collection("users")
 
-        val query = if (prefix.isNotEmpty()) {
-            usersCol
-                .whereGreaterThanOrEqualTo("usernameLower", prefix)
-                .whereLessThanOrEqualTo("usernameLower", "$prefix\uf8ff")
-                .orderBy("usernameLower", Query.Direction.ASCENDING)
-                .limit(25)
-        } else {
-            usersCol
-                .orderBy("usernameLower", Query.Direction.ASCENDING)
-                .limit(25)
+        val baseSnap = usersCol
+            .orderBy("usernameLower", Query.Direction.ASCENDING)
+            .limit(100)
+            .get()
+            .await()
+
+        val byUid = LinkedHashMap<String, UserProfile>()
+        baseSnap.documents.mapNotNull { it.toUserProfile() }.forEach { u ->
+            if (u.uid.isNotBlank() && u.uid != excludeUid) {
+                byUid[u.uid] = u
+            }
         }
 
-        val snap = query.get().await()
-        return snap.documents
-            .mapNotNull { it.toUserProfile() }
-            .filter { it.uid != excludeUid }
+        if (normalized.isNotEmpty()) {
+            val prefixSnap = usersCol
+                .whereGreaterThanOrEqualTo("usernameLower", normalized)
+                .whereLessThanOrEqualTo("usernameLower", "$normalized\uf8ff")
+                .orderBy("usernameLower", Query.Direction.ASCENDING)
+                .limit(50)
+                .get()
+                .await()
+            prefixSnap.documents.mapNotNull { it.toUserProfile() }.forEach { u ->
+                if (u.uid.isNotBlank() && u.uid != excludeUid) {
+                    byUid[u.uid] = u
+                }
+            }
+        }
+
+        val all = byUid.values.toList()
+        if (normalized.isEmpty()) return all
+
+        return all.filter { u ->
+            u.usernameLower.lowercase().contains(normalized) ||
+                u.username.lowercase().contains(normalized) ||
+                u.displayName.lowercase().contains(normalized)
+        }
     }
 
     /**
@@ -109,6 +130,11 @@ class ChatRepository(
     // ============================================================================
     // PHASE 5 — GROUP CHAT MANAGEMENT
     // ============================================================================
+    fun generatePendingGroupChatId(): String {
+        val rawId = firestore.collection("chats").document().id
+        return "grp_$rawId"
+    }
+
     suspend fun createGroupChat(
         creatorUid: String,
         name: String,
@@ -116,6 +142,7 @@ class ChatRepository(
         memberUids: List<String>,
         avatarBytes: ByteArray? = null,
         avatarMimeType: String? = null,
+        pendingChatId: String? = null,
         onProgress: (Int) -> Unit = {}
     ): String {
         val cleanName = name.trim()
@@ -123,37 +150,65 @@ class ChatRepository(
         require(cleanName.length in 1..100) { "Group name must be between 1 and 100 characters." }
         require(cleanDesc.length <= 500) { "Group description must be 500 characters or fewer." }
 
-        val uniqueMembers = (listOf(creatorUid) + memberUids).distinct()
-        require(uniqueMembers.size >= 2) { "Select at least one other member to create a group." }
+        val cleanedMembers = memberUids.map { it.trim() }.filter { it.isNotBlank() && it != creatorUid }
+        val uniqueMembers = (listOf(creatorUid) + cleanedMembers).distinct()
+        require(uniqueMembers.size >= 2) { "Select at least one other participant to create a group." }
+        require(uniqueMembers.size <= MAX_GROUP_MEMBERS) {
+            "Groups can have at most $MAX_GROUP_MEMBERS members."
+        }
 
-        val rawId = firestore.collection("chats").document().id
-        val chatId = "grp_$rawId"
+        val chatId = if (!pendingChatId.isNullOrBlank() && pendingChatId.startsWith("grp_")) {
+            pendingChatId
+        } else {
+            generatePendingGroupChatId()
+        }
         val chatRef = firestore.collection("chats").document(chatId)
-        val now = FieldValue.serverTimestamp()
+        val creatorPrefsRef = firestore.collection("users")
+            .document(creatorUid)
+            .collection("chatPrefs")
+            .document(chatId)
 
         val unreadCounts = uniqueMembers.associateWith { 0 }
 
-        chatRef.set(
-            mapOf(
-                "chatId" to chatId,
-                "type" to "group",
-                "members" to uniqueMembers,
-                "adminIds" to listOf(creatorUid),
-                "name" to cleanName,
-                "description" to cleanDesc,
-                "photoUrl" to null,
-                "lastMessage" to "Group \"$cleanName\" created",
-                "lastMessageType" to "system",
-                "lastMessageSenderId" to creatorUid,
-                "lastMessageAt" to now,
-                "unreadCounts" to unreadCounts,
-                "deliveredCursors" to emptyMap<String, Any>(),
-                "readCursors" to emptyMap<String, Any>(),
-                "createdBy" to creatorUid,
-                "createdAt" to now,
-                "updatedAt" to now
-            )
-        ).await()
+        // Atomic idempotent transaction prevents duplicate groups on rapid double-tap/retry
+        firestore.runTransaction { tx ->
+            val existing = tx.get(chatRef)
+            if (!existing.exists()) {
+                val now = FieldValue.serverTimestamp()
+                tx.set(
+                    chatRef,
+                    mapOf(
+                        "chatId" to chatId,
+                        "type" to "group",
+                        "members" to uniqueMembers,
+                        "adminIds" to listOf(creatorUid),
+                        "name" to cleanName,
+                        "description" to cleanDesc,
+                        "photoUrl" to null,
+                        "lastMessage" to "Group \"$cleanName\" created",
+                        "lastMessageType" to "system",
+                        "lastMessageSenderId" to creatorUid,
+                        "lastMessageAt" to now,
+                        "unreadCounts" to unreadCounts,
+                        "deliveredCursors" to emptyMap<String, Any>(),
+                        "readCursors" to emptyMap<String, Any>(),
+                        "createdBy" to creatorUid,
+                        "createdAt" to now,
+                        "updatedAt" to now
+                    )
+                )
+                tx.set(
+                    creatorPrefsRef,
+                    mapOf(
+                        "chatId" to chatId,
+                        "pinned" to false,
+                        "archived" to false,
+                        "muted" to false,
+                        "updatedAt" to now
+                    )
+                )
+            }
+        }.await()
 
         presenceRepository.syncChatMembersInRtdb(chatId, uniqueMembers)
 
