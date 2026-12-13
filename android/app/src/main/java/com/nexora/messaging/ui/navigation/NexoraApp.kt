@@ -321,6 +321,9 @@ fun NexoraApp(
                     composable(NexoraRoutes.CREATE_GROUP) {
                         CreateGroupScreen(
                             currentUid = uid,
+                            chats = chatListState.chats,
+                            peersByUid = chatListState.peersByUid,
+                            presenceByUid = chatListState.presenceByUid,
                             onBack = { navController.popBackStack() },
                             onGroupCreated = { chatId ->
                                 navController.navigate(NexoraRoutes.conversation(chatId)) {
