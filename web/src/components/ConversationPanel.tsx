@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -6,15 +6,20 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   FileText,
+  Flag,
+  Image as ImageIcon,
   Info,
-  PanelRight,
+  MoreVertical,
   Paperclip,
   Pencil,
   Pin,
   Reply,
+  Search,
   Send,
   Trash2,
   UserCheck,
@@ -22,18 +27,28 @@ import {
   X,
 } from 'lucide-react';
 import { Avatar, Badge, Button } from '../design-system/components';
+import { ChatInfoPanel } from './ChatInfoPanel';
+import {
+  ChatMediaGallery,
+  MediaLightboxModal,
+  type MediaGalleryTab,
+} from './ChatMediaGallery';
+import { ChatWallpaperPanel } from './ChatWallpaperModal';
 import { GroupInfoDrawer } from './GroupInfoDrawer';
 import {
   blockUser,
+  clearChatForUser,
   deleteOwnMessage,
   editTextMessage,
   markChatAsRead,
+  reportUser,
   sendMediaMessage,
   sendTextMessage,
   unblockUser,
   updateChatPrefs,
   validateMessageText,
 } from '../firebase/chatService';
+import { exportChatTranscript, splitTextWithSafeLinks } from '../firebase/chatMediaService';
 import {
   formatFileSize,
   formatLastSeen,
@@ -45,6 +60,7 @@ import {
   subscribeToTyping,
   syncChatMembersInRtdb,
 } from '../firebase/presence';
+import { resolveWallpaperAppearance } from '../firebase/wallpapers';
 import { useChatMessages } from '../hooks/useChatMessages';
 import type {
   ChatDocument,
@@ -54,6 +70,8 @@ import type {
   UserChatPrefs,
   UserProfile,
 } from '../firebase/types';
+
+type ActiveSubView = 'chat' | 'info' | 'wallpaper' | 'media';
 
 interface ConversationPanelProps {
   currentUid: string;
@@ -90,11 +108,33 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     null,
   );
   const [actionError, setActionError] = useState<string | null>(null);
-  const [showInspector, setShowInspector] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [typingNames, setTypingNames] = useState<string[]>([]);
 
+  // Subviews (strictly read-only navigation; NEVER creates messages or leaks across chats)
+  const [activeSubView, setActiveSubView] = useState<ActiveSubView>('chat');
+  const [mediaInitialTab, setMediaInitialTab] = useState<MediaGalleryTab>('media');
+  const [mediaReturnView, setMediaReturnView] = useState<'chat' | 'info'>('info');
+  const [wallpaperReturnView, setWallpaperReturnView] = useState<'chat' | 'info'>('chat');
+  const [lightboxMsg, setLightboxMsg] = useState<ChatMessage | null>(null);
+
+  // Header overflow menu + confirmation modal for menu destructive actions
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuConfirm, setMenuConfirm] = useState<null | 'clear' | 'block' | 'report'>(null);
+  const [menuReportReason, setMenuReportReason] = useState('');
+  const [menuBusy, setMenuBusy] = useState(false);
+
+  // In-conversation search
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef<number | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const isCurrentlyTypingRef = useRef(false);
   const prevLastMsgIdRef = useRef<string | null>(null);
@@ -115,6 +155,36 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
   const headerPhotoUrl = isGroup ? chat.photoUrl : peer?.photoUrl;
   const unreadForMe = chat.unreadCounts?.[currentUid] ?? 0;
 
+  // Respect peer's lastSeenVisibility privacy setting
+  const peerLastSeenVisibility = peer?.settings?.lastSeenVisibility ?? 'everyone';
+  const canShowPeerPresence = !isGroup && !isBlockedByMe && peerLastSeenVisibility !== 'nobody';
+
+  // Filter messages according to per-user clearedAt timestamp
+  const clearedAtMs = timestampToMillis(chatPrefs?.clearedAt);
+  const visibleMessages = useMemo(() => {
+    if (!clearedAtMs) return messages;
+    return messages.filter((msg) => {
+      const ms = timestampToMillis(msg.createdAt);
+      return ms === null || ms > clearedAtMs;
+    });
+  }, [messages, clearedAtMs]);
+
+  const wallpaperAppearance = useMemo(() => resolveWallpaperAppearance(chatPrefs), [chatPrefs]);
+
+  // Search matches inside visible messages
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [] as string[];
+    return visibleMessages
+      .filter((m) => {
+        if (m.deleted) return false;
+        const textHit = m.text.toLowerCase().includes(q);
+        const fileHit = m.media?.fileName?.toLowerCase().includes(q) ?? false;
+        return textHit || fileHit;
+      })
+      .map((m) => m.messageId);
+  }, [searchQuery, visibleMessages]);
+
   const onlineMembersCount = useMemo(() => {
     return chat.members.filter((m) => m === currentUid || Boolean(presenceByUid[m]?.isOnline))
       .length;
@@ -129,21 +199,63 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     if (isGroup) {
       return `${chat.members.length} members · ${onlineMembersCount} online`;
     }
+    if (isBlockedByMe) {
+      return 'Blocked';
+    }
+    if (!canShowPeerPresence) {
+      return 'Tap for contact info';
+    }
     if (peerPresence?.isOnline) {
       return 'Online';
     }
     const fallbackLastSeen = peerPresence?.lastSeen ?? timestampToMillis(peer?.lastSeen);
     return formatLastSeen(fallbackLastSeen);
-  }, [typingNames, isGroup, chat.members.length, onlineMembersCount, peerPresence, peer?.lastSeen]);
+  }, [
+    typingNames,
+    isGroup,
+    chat.members.length,
+    onlineMembersCount,
+    isBlockedByMe,
+    canShowPeerPresence,
+    peerPresence,
+    peer?.lastSeen,
+  ]);
 
-  // Reset UI state and sync RTDB chatMembers + typing listener when switching chats
+  // Close three-dot menu on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  // Reset UI state & subviews cleanly whenever switching chats (prevents profile bleeding into another chat!)
   useEffect(() => {
     setDraft('');
     setReplyingTo(null);
     setEditingMsg(null);
     setActionError(null);
+    setActionNotice(null);
     setUploadState(null);
     setTypingNames([]);
+    setActiveSubView('chat');
+    setMenuOpen(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setHighlightedMsgId(null);
+    setLightboxMsg(null);
+    savedScrollTopRef.current = null;
     prevLastMsgIdRef.current = null;
 
     void syncChatMembersInRtdb(chat.chatId, chat.members);
@@ -161,8 +273,9 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     };
   }, [chat.chatId, currentUid, currentUserName]);
 
-  // Mark chat read (O(1) per-user read cursor + unreadCounts reset) when viewing or new incoming arrives
+  // Mark chat read ONLY when actively viewing the chat timeline (never during profile/info viewing)
   useEffect(() => {
+    if (activeSubView !== 'chat') return;
     const lastMsgMs = timestampToMillis(chat.lastMessageAt);
     const myReadMs = timestampToMillis(chat.readCursors?.[currentUid]);
     if (
@@ -174,17 +287,64 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     ) {
       markChatAsRead(chat.chatId, currentUid).catch(() => {});
     }
-  }, [chat.chatId, chat.lastMessageAt, chat.lastMessageSenderId, chat.readCursors, currentUid, unreadForMe]);
+  }, [
+    activeSubView,
+    chat.chatId,
+    chat.lastMessageAt,
+    chat.lastMessageSenderId,
+    chat.readCursors,
+    currentUid,
+    unreadForMe,
+  ]);
 
+  // Auto-scroll on genuinely new incoming/outgoing messages while in chat view
   useEffect(() => {
-    const newest = messages.length > 0 ? messages[messages.length - 1].messageId : null;
-    if (newest && newest !== prevLastMsgIdRef.current) {
+    const newest = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1].messageId : null;
+    if (activeSubView === 'chat' && newest && newest !== prevLastMsgIdRef.current) {
       scrollEndRef.current?.scrollIntoView({
         behavior: prevLastMsgIdRef.current ? 'smooth' : 'auto',
       });
       prevLastMsgIdRef.current = newest;
     }
-  }, [messages]);
+  }, [visibleMessages, activeSubView]);
+
+  // Restore exact pixel scroll position when returning from Profile / Wallpaper / Media Gallery
+  useLayoutEffect(() => {
+    if (activeSubView === 'chat' && savedScrollTopRef.current !== null && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = savedScrollTopRef.current;
+      savedScrollTopRef.current = null;
+    }
+  }, [activeSubView]);
+
+  const openSubView = (next: ActiveSubView) => {
+    if (activeSubView === 'chat' && next !== 'chat' && scrollContainerRef.current) {
+      savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
+    }
+    setMenuOpen(false);
+    setActiveSubView(next);
+  };
+
+  const jumpToMessageInChat = (messageId: string) => {
+    savedScrollTopRef.current = null;
+    setActiveSubView('chat');
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      const el = document.getElementById(`nx-msg-${messageId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+    }, 2600);
+  };
+
+  useEffect(() => {
+    if (!searchOpen || searchMatches.length === 0) return;
+    const bounded = ((searchMatchIdx % searchMatches.length) + searchMatches.length) % searchMatches.length;
+    const targetId = searchMatches[bounded];
+    setHighlightedMsgId(targetId);
+    const el = document.getElementById(`nx-msg-${targetId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [searchMatchIdx, searchMatches, searchOpen]);
 
   const clearTypingNow = () => {
     if (typingTimeoutRef.current) {
@@ -300,7 +460,6 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     return peersByUid[senderId]?.displayName || 'Member';
   };
 
-  // Efficient cursor-based delivery & read receipt status for sender's own messages
   const getDeliveryState = (msg: ChatMessage): 'pending' | 'sent' | 'delivered' | 'read' => {
     const msgMs = timestampToMillis(msg.createdAt);
     if (msgMs === null) return 'pending';
@@ -334,26 +493,110 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
     void updateChatPrefs(currentUid, chat.chatId, chatPrefs, { archived: !chatPrefs?.archived });
   };
 
+  const handleClearChat = async () => {
+    await clearChatForUser(currentUid, chat.chatId, chatPrefs);
+    setActionNotice('Chat cleared for your account.');
+    window.setTimeout(() => setActionNotice(null), 2600);
+  };
+
+  const handleExportChat = () => {
+    exportChatTranscript({
+      chatTitle: headerTitle,
+      messages: visibleMessages,
+      currentUid,
+      peersByUid,
+    });
+    setActionNotice('Chat transcript exported.');
+    window.setTimeout(() => setActionNotice(null), 2600);
+  };
+
   const handleBlockToggle = async () => {
     if (!peerUid || isGroup) return;
     setActionError(null);
-    try {
-      if (isBlockedByMe) {
-        await unblockUser(currentUid, peerUid);
-      } else {
-        await blockUser(currentUid, peerUid);
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to update block status.');
+    if (isBlockedByMe) {
+      await unblockUser(currentUid, peerUid);
+    } else {
+      await blockUser(currentUid, peerUid);
     }
   };
 
+  const handleReportUser = async (reason: string) => {
+    if (!peerUid || isGroup) return;
+    await reportUser({
+      reporterUid: currentUid,
+      reportedUid: peerUid,
+      chatId: chat.chatId,
+      reason,
+    });
+  };
+
+  // Explicit opt-in "Share Contact" ONLY — never triggered by opening a profile
+  const handleShareContactExplicit = async () => {
+    if (!peer || isBlockedByMe) return;
+    const handleText = peer.username ? `@${peer.username}` : peer.uid;
+    await sendTextMessage({
+      chatId: chat.chatId,
+      senderId: currentUid,
+      recipientIds: otherMemberIds,
+      text: `Contact: ${peer.displayName} (${handleText})`,
+      replyTo: null,
+    });
+  };
+
+  const runMenuConfirmed = async () => {
+    setMenuBusy(true);
+    setActionError(null);
+    try {
+      if (menuConfirm === 'clear') {
+        await handleClearChat();
+      } else if (menuConfirm === 'block') {
+        await handleBlockToggle();
+      } else if (menuConfirm === 'report') {
+        await handleReportUser(menuReportReason);
+        setMenuReportReason('');
+        setActionNotice('Report submitted privately. Thank you.');
+        window.setTimeout(() => setActionNotice(null), 3000);
+      }
+      setMenuConfirm(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to complete action.');
+    } finally {
+      setMenuBusy(false);
+    }
+  };
+
+  const datePillStyle: React.CSSProperties = wallpaperAppearance.hasCustomBackground
+    ? {
+        backgroundColor:
+          wallpaperAppearance.isDarkSurface === true
+            ? 'rgba(15, 23, 42, 0.72)'
+            : 'rgba(255, 255, 255, 0.85)',
+        color: wallpaperAppearance.isDarkSurface === true ? '#F8FAFC' : '#0F172A',
+        padding: '4px 12px',
+        borderRadius: 999,
+        fontSize: 11.5,
+        fontWeight: 600,
+      }
+    : {};
+
+  const metaColorOnWallpaper =
+    wallpaperAppearance.hasCustomBackground && wallpaperAppearance.isDarkSurface === true
+      ? 'rgba(241, 245, 249, 0.85)'
+      : wallpaperAppearance.hasCustomBackground && wallpaperAppearance.isDarkSurface === false
+        ? 'rgba(15, 23, 42, 0.75)'
+        : 'var(--nx-text-muted)';
+
   return (
     <div className="nx-conversation-wrap">
-      <section className="nx-conversation-main" aria-label={`Conversation with ${headerTitle}`}>
-        {/* Top Header */}
+      {/* Main Conversation Timeline (kept mounted so Back restores exact scroll position!) */}
+      <section
+        className="nx-conversation-main"
+        style={{ display: activeSubView === 'chat' ? 'flex' : 'none' }}
+        aria-label={`Conversation with ${headerTitle}`}
+      >
+        {/* Top Header — Tapping peer avatar/name opens READ-ONLY Contact/Group Info */}
         <header className="nx-conversation-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
             <button
               type="button"
               className="nx-icon-btn nx-mobile-back"
@@ -362,143 +605,387 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
             >
               <ArrowLeft size={20} />
             </button>
-            <Avatar
-              name={headerTitle}
-              photoUrl={headerPhotoUrl}
-              size="md"
-              online={!isGroup && Boolean(peerPresence?.isOnline)}
-              ringColor="var(--nx-bg-sidebar)"
-            />
-            <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  fontWeight: 700,
-                  fontSize: 15,
-                  color: 'var(--nx-text-primary)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {headerTitle}
+
+            <button
+              type="button"
+              className="nx-conv-profile-trigger"
+              onClick={() => openSubView('info')}
+              aria-label={isGroup ? `Open ${headerTitle} group info` : `View ${headerTitle}'s profile`}
+            >
+              <Avatar
+                name={headerTitle}
+                photoUrl={headerPhotoUrl}
+                size="md"
+                online={canShowPeerPresence && Boolean(peerPresence?.isOnline)}
+                ringColor="var(--nx-bg-sidebar)"
+              />
+              <div style={{ minWidth: 0, textAlign: 'left' }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 15,
+                    color: 'var(--nx-text-primary)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {headerTitle}
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color:
+                      typingNames.length > 0 || (canShowPeerPresence && peerPresence?.isOnline)
+                        ? 'var(--nx-online)'
+                        : 'var(--nx-text-secondary)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {headerStatusText}
+                </div>
               </div>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 500,
-                  color:
-                    typingNames.length > 0 || (!isGroup && peerPresence?.isOnline)
-                      ? 'var(--nx-online)'
-                      : 'var(--nx-text-secondary)',
-                }}
-              >
-                {headerStatusText}
-              </div>
-            </div>
+            </button>
           </div>
 
-          {/* Synced Chat Actions: Pin, Mute, Archive, Info Drawer */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {/* Header Actions: Search, Quick Info, Three-Dot Menu */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
             <button
               type="button"
               className="nx-icon-btn"
-              onClick={handleTogglePin}
-              title={chatPrefs?.pinned ? 'Unpin chat' : 'Pin chat'}
-              aria-label={chatPrefs?.pinned ? 'Unpin chat' : 'Pin chat'}
+              onClick={() => {
+                setSearchOpen((prev) => !prev);
+                setSearchMatchIdx(0);
+              }}
+              title="Search in conversation"
+              aria-label="Search in conversation"
               style={{
-                color: chatPrefs?.pinned ? 'var(--nx-brand)' : undefined,
-                backgroundColor: chatPrefs?.pinned ? 'var(--nx-brand-container)' : undefined,
+                color: searchOpen ? 'var(--nx-brand)' : undefined,
+                backgroundColor: searchOpen ? 'var(--nx-brand-container)' : undefined,
               }}
             >
-              <Pin size={17} />
+              <Search size={18} />
             </button>
+
             <button
               type="button"
               className="nx-icon-btn"
-              onClick={handleToggleMute}
-              title={chatPrefs?.muted ? 'Unmute conversation' : 'Mute conversation'}
-              aria-label={chatPrefs?.muted ? 'Unmute conversation' : 'Mute conversation'}
-              style={{
-                color: chatPrefs?.muted ? 'var(--nx-brand)' : undefined,
-                backgroundColor: chatPrefs?.muted ? 'var(--nx-brand-container)' : undefined,
-              }}
+              onClick={() => openSubView('info')}
+              title={isGroup ? 'Group info' : 'Contact info'}
+              aria-label={isGroup ? 'Group info' : 'Contact info'}
             >
-              <BellOff size={17} />
+              <Info size={18} />
             </button>
-            <button
-              type="button"
-              className="nx-icon-btn"
-              onClick={handleToggleArchive}
-              title={chatPrefs?.archived ? 'Unarchive conversation' : 'Archive conversation'}
-              aria-label={chatPrefs?.archived ? 'Unarchive conversation' : 'Archive conversation'}
-              style={{
-                color: chatPrefs?.archived ? 'var(--nx-brand)' : undefined,
-                backgroundColor: chatPrefs?.archived ? 'var(--nx-brand-container)' : undefined,
-              }}
-            >
-              <Archive size={17} />
-            </button>
-            <button
-              type="button"
-              className="nx-icon-btn"
-              onClick={() => setShowInspector((prev) => !prev)}
-              title={isGroup ? 'Group info' : 'Contact details'}
-              aria-label={isGroup ? 'Group info' : 'Contact details'}
-              style={{
-                backgroundColor: showInspector ? 'var(--nx-brand-container)' : undefined,
-                color: showInspector ? 'var(--nx-brand)' : undefined,
-              }}
-            >
-              <PanelRight size={18} />
-            </button>
+
+            {/* Three-Dot Overflow Menu */}
+            <div ref={menuWrapRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className="nx-icon-btn"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                title="Chat options"
+                aria-label="More chat options"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+              >
+                <MoreVertical size={18} />
+              </button>
+
+              {menuOpen && (
+                <div className="nx-menu-dropdown" role="menu" aria-label="Conversation menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => openSubView('info')}
+                  >
+                    <Info size={15} />
+                    <span>{isGroup ? 'Group Info' : 'Contact Info'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setWallpaperReturnView('chat');
+                      openSubView('wallpaper');
+                    }}
+                  >
+                    <ImageIcon size={15} />
+                    <span>Chat Wallpaper</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setMediaInitialTab('media');
+                      setMediaReturnView('chat');
+                      openSubView('media');
+                    }}
+                  >
+                    <FileText size={15} />
+                    <span>Media, Links and Docs</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSearchOpen(true);
+                      setSearchMatchIdx(0);
+                    }}
+                  >
+                    <Search size={15} />
+                    <span>Search Messages</span>
+                  </button>
+
+                  <div className="nx-menu-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleToggleMute();
+                    }}
+                  >
+                    <BellOff size={15} />
+                    <span>{chatPrefs?.muted ? 'Unmute Notifications' : 'Mute Notifications'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleTogglePin();
+                    }}
+                  >
+                    <Pin size={15} />
+                    <span>{chatPrefs?.pinned ? 'Unpin Chat' : 'Pin Chat'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleToggleArchive();
+                    }}
+                  >
+                    <Archive size={15} />
+                    <span>{chatPrefs?.archived ? 'Unarchive Chat' : 'Archive Chat'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleExportChat();
+                    }}
+                  >
+                    <Download size={15} />
+                    <span>Export Chat</span>
+                  </button>
+
+                  <div className="nx-menu-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-menu-item nx-menu-item-danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setMenuConfirm('clear');
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    <span>Clear Chat</span>
+                  </button>
+
+                  {!isGroup && peerUid && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="nx-menu-item nx-menu-item-danger"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setMenuConfirm('block');
+                        }}
+                      >
+                        {isBlockedByMe ? <UserCheck size={15} /> : <UserX size={15} />}
+                        <span>{isBlockedByMe ? 'Unblock User' : 'Block User'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="nx-menu-item nx-menu-item-danger"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setMenuConfirm('report');
+                        }}
+                      >
+                        <Flag size={15} />
+                        <span>Report User</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
-        {/* Scrollable Message Timeline */}
-        <div className="nx-messages-scroll">
-          {hasMore ? (
+        {/* Live Search in Conversation Bar */}
+        {searchOpen && (
+          <div className="nx-search-bar">
+            <Search size={15} style={{ color: 'var(--nx-text-secondary)', flexShrink: 0 }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchMatchIdx(0);
+              }}
+              placeholder="Search messages in this chat..."
+              aria-label="Search messages in this conversation"
+              autoFocus
+              style={{
+                flex: 1,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                color: 'var(--nx-text-primary)',
+                fontSize: 13.5,
+                minWidth: 0,
+              }}
+            />
+            {searchQuery.trim() && (
+              <span style={{ fontSize: 12, color: 'var(--nx-text-secondary)', whiteSpace: 'nowrap' }}>
+                {searchMatches.length > 0
+                  ? `${((searchMatchIdx % searchMatches.length) + searchMatches.length) % searchMatches.length + 1} / ${searchMatches.length}`
+                  : '0 matches'}
+              </span>
+            )}
+            <button
+              type="button"
+              className="nx-icon-btn"
+              style={{ width: 28, height: 28 }}
+              disabled={searchMatches.length === 0}
+              onClick={() => setSearchMatchIdx((i) => i - 1)}
+              aria-label="Previous match"
+            >
+              <ChevronUp size={15} />
+            </button>
+            <button
+              type="button"
+              className="nx-icon-btn"
+              style={{ width: 28, height: 28 }}
+              disabled={searchMatches.length === 0}
+              onClick={() => setSearchMatchIdx((i) => i + 1)}
+              aria-label="Next match"
+            >
+              <ChevronDown size={15} />
+            </button>
+            <button
+              type="button"
+              className="nx-icon-btn"
+              style={{ width: 28, height: 28 }}
+              onClick={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+                setHighlightedMsgId(null);
+              }}
+              aria-label="Close search"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* Scrollable Message Timeline with Per-User Per-Chat Wallpaper */}
+        <div
+          ref={scrollContainerRef}
+          className="nx-messages-scroll"
+          style={wallpaperAppearance.style}
+        >
+          {hasMore && !clearedAtMs ? (
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 6 }}>
               <Button variant="secondary" size="sm" disabled={loadingOlder} onClick={loadOlder}>
                 {loadingOlder ? 'Loading older messages...' : 'Load older messages'}
               </Button>
             </div>
           ) : (
-            messages.length > 0 && (
+            visibleMessages.length > 0 && (
               <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 6 }}>
-                <Badge variant="subtle">Beginning of conversation</Badge>
+                {wallpaperAppearance.hasCustomBackground ? (
+                  <span style={datePillStyle}>Beginning of conversation</span>
+                ) : (
+                  <Badge variant="subtle">Beginning of conversation</Badge>
+                )}
               </div>
             )
           )}
 
           {loading ? (
-            <div style={{ textAlign: 'center', color: 'var(--nx-text-secondary)', padding: 24 }}>
+            <div style={{ textAlign: 'center', color: metaColorOnWallpaper, padding: 24 }}>
               Loading messages...
             </div>
-          ) : messages.length === 0 ? (
+          ) : visibleMessages.length === 0 ? (
             <div
               style={{
                 margin: 'auto',
                 textAlign: 'center',
-                color: 'var(--nx-text-secondary)',
-                padding: '32px 16px',
+                padding: '18px 22px',
+                borderRadius: 'var(--nx-radius-lg)',
+                backgroundColor: wallpaperAppearance.hasCustomBackground
+                  ? wallpaperAppearance.isDarkSurface
+                    ? 'rgba(15, 23, 42, 0.74)'
+                    : 'rgba(255, 255, 255, 0.86)'
+                  : 'transparent',
+                color: wallpaperAppearance.hasCustomBackground
+                  ? wallpaperAppearance.isDarkSurface
+                    ? '#F8FAFC'
+                    : '#0F172A'
+                  : 'var(--nx-text-secondary)',
               }}
             >
-              <div style={{ fontWeight: 700, color: 'var(--nx-text-primary)', marginBottom: 4 }}>
-                Say hello to {headerTitle}
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                {clearedAtMs ? 'Chat cleared' : `Say hello to ${headerTitle}`}
               </div>
-              <div style={{ fontSize: 13 }}>
+              <div style={{ fontSize: 13, opacity: 0.85 }}>
                 Messages and media sync in real time across Web and Android.
               </div>
             </div>
           ) : (
-            messages.map((msg) => {
+            visibleMessages.map((msg) => {
               const isMe = msg.senderId === currentUid;
               const senderLabel = resolveSenderName(msg.senderId);
               const delivery = isMe ? getDeliveryState(msg) : null;
+              const isHighlighted = highlightedMsgId === msg.messageId;
 
               return (
                 <div
                   key={msg.messageId}
+                  id={`nx-msg-${msg.messageId}`}
+                  className={isHighlighted ? 'nx-msg-highlight' : undefined}
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -510,8 +997,15 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                     style={{
                       fontSize: 11,
                       fontWeight: 600,
-                      color: isMe ? 'var(--nx-text-muted)' : 'var(--nx-brand)',
-                      padding: '0 6px',
+                      color: isMe ? metaColorOnWallpaper : 'var(--nx-brand)',
+                      backgroundColor:
+                        !isMe && wallpaperAppearance.hasCustomBackground
+                          ? wallpaperAppearance.isDarkSurface
+                            ? 'rgba(15, 23, 42, 0.65)'
+                            : 'rgba(255, 255, 255, 0.82)'
+                          : 'transparent',
+                      borderRadius: 6,
+                      padding: '1px 6px',
                     }}
                   >
                     {senderLabel}
@@ -532,7 +1026,14 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                         : isMe
                           ? 'var(--nx-bubble-out-text)'
                           : 'var(--nx-bubble-in-text)',
-                      border: msg.deleted ? '1px dashed var(--nx-border)' : 'none',
+                      border: msg.deleted
+                        ? '1px dashed var(--nx-border)'
+                        : wallpaperAppearance.hasCustomBackground
+                          ? '1px solid rgba(15, 23, 42, 0.12)'
+                          : 'none',
+                      boxShadow: wallpaperAppearance.hasCustomBackground
+                        ? '0 2px 10px rgba(0, 0, 0, 0.14)'
+                        : undefined,
                       fontSize: 14,
                       lineHeight: 1.48,
                       wordBreak: 'break-word',
@@ -567,10 +1068,21 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                       <em style={{ fontStyle: 'italic' }}>This message was deleted</em>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {/* Media Attachment Rendering */}
+                        {/* Image Attachment (Click to open full-screen viewer) */}
                         {msg.media && msg.type === 'image' && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            <a href={msg.media.url} target="_blank" rel="noreferrer">
+                            <button
+                              type="button"
+                              onClick={() => setLightboxMsg(msg)}
+                              style={{
+                                border: 'none',
+                                padding: 0,
+                                background: 'transparent',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                              aria-label={`Preview ${msg.media.fileName}`}
+                            >
                               <img
                                 src={msg.media.url}
                                 alt={msg.media.fileName}
@@ -582,12 +1094,12 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                                   objectFit: 'cover',
                                 }}
                               />
-                            </a>
+                            </button>
                             <a
                               href={msg.media.url}
                               download={msg.media.fileName}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -619,7 +1131,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                               href={msg.media.url}
                               download={msg.media.fileName}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -630,7 +1142,8 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                                 fontWeight: 600,
                               }}
                             >
-                              <Download size={13} /> Download video ({formatFileSize(msg.media.sizeBytes)})
+                              <Download size={13} /> Download video (
+                              {formatFileSize(msg.media.sizeBytes)})
                             </a>
                           </div>
                         )}
@@ -642,7 +1155,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                               href={msg.media.url}
                               download={msg.media.fileName}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -653,7 +1166,8 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                                 fontWeight: 600,
                               }}
                             >
-                              <Download size={13} /> {msg.media.fileName} ({formatFileSize(msg.media.sizeBytes)})
+                              <Download size={13} /> {msg.media.fileName} (
+                              {formatFileSize(msg.media.sizeBytes)})
                             </a>
                           </div>
                         )}
@@ -692,7 +1206,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                               href={msg.media.url}
                               download={msg.media.fileName}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               aria-label={`Download ${msg.media.fileName}`}
                               style={{
                                 display: 'inline-flex',
@@ -714,20 +1228,47 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                           </div>
                         )}
 
-                        {msg.text && <span>{msg.text}</span>}
+                        {msg.text && (
+                          <span>
+                            {splitTextWithSafeLinks(msg.text).map((seg, idx) =>
+                              seg.href ? (
+                                <a
+                                  key={idx}
+                                  href={seg.href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    color: isMe ? '#E0F2FE' : 'var(--nx-brand)',
+                                    textDecoration: 'underline',
+                                  }}
+                                >
+                                  {seg.text}
+                                </a>
+                              ) : (
+                                <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                              ),
+                            )}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
 
-                  {/* Timestamp + Cursor Delivery/Read Ticks + Actions */}
+                  {/* Timestamp + Delivery/Read Ticks + Actions */}
                   <div
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 7,
                       fontSize: 11,
-                      color: 'var(--nx-text-muted)',
-                      padding: '0 4px',
+                      color: metaColorOnWallpaper,
+                      padding: '1px 6px',
+                      borderRadius: 6,
+                      backgroundColor: wallpaperAppearance.hasCustomBackground
+                        ? wallpaperAppearance.isDarkSurface
+                          ? 'rgba(15, 23, 42, 0.5)'
+                          : 'rgba(255, 255, 255, 0.72)'
+                        : 'transparent',
                     }}
                   >
                     <span>
@@ -750,7 +1291,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
-                          color: delivery === 'read' ? 'var(--nx-brand)' : 'var(--nx-text-muted)',
+                          color: delivery === 'read' ? 'var(--nx-brand)' : metaColorOnWallpaper,
                         }}
                       >
                         {delivery === 'pending' ? (
@@ -779,7 +1320,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                           style={{
                             border: 'none',
                             background: 'transparent',
-                            color: 'var(--nx-text-secondary)',
+                            color: metaColorOnWallpaper,
                             padding: '2px 4px',
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -801,7 +1342,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                             style={{
                               border: 'none',
                               background: 'transparent',
-                              color: 'var(--nx-text-secondary)',
+                              color: metaColorOnWallpaper,
                               padding: '2px 4px',
                               display: 'inline-flex',
                               alignItems: 'center',
@@ -870,6 +1411,23 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
 
         {/* Composer Area */}
         <div className="nx-composer-area">
+          {actionNotice && (
+            <div
+              role="status"
+              style={{
+                padding: '8px 12px',
+                marginBottom: 8,
+                borderRadius: 'var(--nx-radius-md)',
+                backgroundColor: 'var(--nx-brand-container)',
+                color: 'var(--nx-brand)',
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              {actionNotice}
+            </div>
+          )}
+
           {(error || actionError) && (
             <div
               role="alert"
@@ -890,7 +1448,6 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
             </div>
           )}
 
-          {/* Upload Progress Bar */}
           {uploadState && (
             <div
               role="status"
@@ -1025,7 +1582,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
               <span style={{ fontSize: 13, color: 'var(--nx-text-secondary)' }}>
                 You blocked <strong>{headerTitle}</strong>. Unblock to send messages.
               </span>
-              <Button variant="primary" size="sm" onClick={handleBlockToggle}>
+              <Button variant="primary" size="sm" onClick={() => void handleBlockToggle()}>
                 Unblock
               </Button>
             </div>
@@ -1093,8 +1650,8 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
         </div>
       </section>
 
-      {/* Right Drawer: GroupInfoDrawer for Groups OR Contact Details + Block for 1:1 */}
-      {showInspector &&
+      {/* Dedicated Read-Only Contact / Group Info Subview */}
+      {activeSubView === 'info' &&
         (isGroup ? (
           <GroupInfoDrawer
             currentUid={currentUid}
@@ -1102,105 +1659,172 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
             peersByUid={peersByUid}
             presenceByUid={presenceByUid}
             prefs={chatPrefs}
+            onBack={() => setActiveSubView('chat')}
+            onOpenWallpaper={() => {
+              setWallpaperReturnView('info');
+              setActiveSubView('wallpaper');
+            }}
+            onOpenMediaGallery={(tab) => {
+              setMediaInitialTab(tab ?? 'media');
+              setMediaReturnView('info');
+              setActiveSubView('media');
+            }}
+            onQuickViewMedia={(msg) => setLightboxMsg(msg)}
+            onOpenSearch={() => {
+              setActiveSubView('chat');
+              setSearchOpen(true);
+            }}
+            onExportChat={handleExportChat}
+            onClearChat={handleClearChat}
             onTogglePin={handleTogglePin}
             onToggleMute={handleToggleMute}
             onToggleArchive={handleToggleArchive}
             onLeftGroup={onLeftGroup}
           />
         ) : (
-          <aside className="nx-inspector" aria-label="Contact details">
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-              <Avatar
-                name={headerTitle}
-                photoUrl={headerPhotoUrl}
-                size="xl"
-                online={Boolean(peerPresence?.isOnline)}
-                ringColor="var(--nx-bg-sidebar)"
-              />
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontWeight: 700, fontSize: 17 }}>{headerTitle}</div>
-                <div style={{ fontSize: 12.5, color: 'var(--nx-text-secondary)', marginTop: 2 }}>
-                  {peer?.username ? `@${peer.username}` : peerUid}
-                </div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: peerPresence?.isOnline ? 'var(--nx-online)' : 'var(--nx-text-muted)',
-                    marginTop: 4,
-                  }}
-                >
-                  {peerPresence?.isOnline
-                    ? `Online (${peerPresence.activeDeviceCount} device${peerPresence.activeDeviceCount > 1 ? 's' : ''})`
-                    : formatLastSeen(peerPresence?.lastSeen ?? timestampToMillis(peer?.lastSeen))}
-                </div>
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 'var(--nx-radius-md)',
-                backgroundColor: 'var(--nx-bg-elevated)',
-                fontSize: 13,
-                color: 'var(--nx-text-secondary)',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: 'var(--nx-text-primary)',
-                  marginBottom: 6,
-                }}
-              >
-                <Info size={14} /> About
-              </div>
-              {peer?.bio || 'No bio added yet.'}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <Button
-                variant={chatPrefs?.pinned ? 'primary' : 'secondary'}
-                size="sm"
-                fullWidth
-                leftIcon={<Pin size={14} />}
-                onClick={handleTogglePin}
-              >
-                {chatPrefs?.pinned ? 'Unpin Chat' : 'Pin Chat'}
-              </Button>
-              <Button
-                variant={chatPrefs?.muted ? 'primary' : 'secondary'}
-                size="sm"
-                fullWidth
-                leftIcon={<BellOff size={14} />}
-                onClick={handleToggleMute}
-              >
-                {chatPrefs?.muted ? 'Unmute Notifications' : 'Mute Conversation'}
-              </Button>
-              <Button
-                variant={chatPrefs?.archived ? 'primary' : 'secondary'}
-                size="sm"
-                fullWidth
-                leftIcon={<Archive size={14} />}
-                onClick={handleToggleArchive}
-              >
-                {chatPrefs?.archived ? 'Unarchive Chat' : 'Archive Chat'}
-              </Button>
-              <Button
-                variant={isBlockedByMe ? 'secondary' : 'danger'}
-                size="sm"
-                fullWidth
-                leftIcon={isBlockedByMe ? <UserCheck size={14} /> : <UserX size={14} />}
-                onClick={handleBlockToggle}
-              >
-                {isBlockedByMe ? `Unblock ${headerTitle}` : `Block ${headerTitle}`}
-              </Button>
-            </div>
-          </aside>
+          <ChatInfoPanel
+            chatId={chat.chatId}
+            peer={peer}
+            peerUid={peerUid}
+            peerPresence={peerPresence}
+            chatPrefs={chatPrefs}
+            isBlocked={isBlockedByMe}
+            onBack={() => setActiveSubView('chat')}
+            onOpenWallpaper={() => {
+              setWallpaperReturnView('info');
+              setActiveSubView('wallpaper');
+            }}
+            onOpenMediaGallery={(tab) => {
+              setMediaInitialTab(tab ?? 'media');
+              setMediaReturnView('info');
+              setActiveSubView('media');
+            }}
+            onQuickViewMedia={(msg) => setLightboxMsg(msg)}
+            onOpenSearch={() => {
+              setActiveSubView('chat');
+              setSearchOpen(true);
+            }}
+            onTogglePin={handleTogglePin}
+            onToggleMute={handleToggleMute}
+            onToggleArchive={handleToggleArchive}
+            onExportChat={handleExportChat}
+            onClearChat={handleClearChat}
+            onToggleBlock={handleBlockToggle}
+            onReportUser={handleReportUser}
+            onShareContactExplicit={handleShareContactExplicit}
+          />
         ))}
+
+      {/* Dedicated Wallpaper Customization Screen */}
+      {activeSubView === 'wallpaper' && (
+        <ChatWallpaperPanel
+          currentUid={currentUid}
+          chatId={chat.chatId}
+          chatTitle={headerTitle}
+          chatPrefs={chatPrefs}
+          onClose={() => setActiveSubView(wallpaperReturnView)}
+        />
+      )}
+
+      {/* Dedicated 3-Tab Media, Links & Docs Gallery Screen */}
+      {activeSubView === 'media' && (
+        <ChatMediaGallery
+          chatId={chat.chatId}
+          chatTitle={headerTitle}
+          currentUid={currentUid}
+          peersByUid={peersByUid}
+          clearedAtMs={clearedAtMs}
+          initialTab={mediaInitialTab}
+          onBack={() => setActiveSubView(mediaReturnView)}
+          onJumpToMessage={jumpToMessageInChat}
+        />
+      )}
+
+      {/* Full-Screen Media Lightbox Viewer */}
+      {lightboxMsg && (
+        <MediaLightboxModal
+          message={lightboxMsg}
+          senderLabel={resolveSenderName(lightboxMsg.senderId)}
+          onClose={() => setLightboxMsg(null)}
+          onJumpToMessage={activeSubView !== 'chat' ? jumpToMessageInChat : undefined}
+        />
+      )}
+
+      {/* Confirmation Dialog for Header Three-Dot Menu Destructive Actions */}
+      {menuConfirm && (
+        <div
+          className="nx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !menuBusy && setMenuConfirm(null)}
+        >
+          <div className="nx-modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--nx-text-primary)' }}>
+              {menuConfirm === 'clear'
+                ? 'Clear this chat?'
+                : menuConfirm === 'block'
+                  ? isBlockedByMe
+                    ? `Unblock ${headerTitle}?`
+                    : `Block ${headerTitle}?`
+                  : `Report ${headerTitle}`}
+            </h3>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--nx-text-secondary)', lineHeight: 1.5 }}>
+              {menuConfirm === 'clear'
+                ? 'Messages before now will be hidden only for your account across your devices.'
+                : menuConfirm === 'block'
+                  ? isBlockedByMe
+                    ? `Allow ${headerTitle} to message you again.`
+                    : `Blocked contacts cannot send you messages in this conversation.`
+                  : 'Tell us why you are reporting this user. Reports are stored privately.'}
+            </p>
+            {menuConfirm === 'report' && (
+              <textarea
+                value={menuReportReason}
+                onChange={(e) => setMenuReportReason(e.target.value)}
+                rows={3}
+                maxLength={500}
+                placeholder="Describe spam, harassment, or abuse (min 3 characters)..."
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--nx-radius-md)',
+                  border: '1px solid var(--nx-border)',
+                  backgroundColor: 'var(--nx-bg-elevated)',
+                  color: 'var(--nx-text-primary)',
+                  fontFamily: 'inherit',
+                  fontSize: 13.5,
+                }}
+              />
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={menuBusy}
+                onClick={() => setMenuConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={menuConfirm === 'block' && isBlockedByMe ? 'primary' : 'danger'}
+                size="sm"
+                disabled={menuBusy || (menuConfirm === 'report' && menuReportReason.trim().length < 3)}
+                onClick={runMenuConfirmed}
+              >
+                {menuBusy
+                  ? 'Working...'
+                  : menuConfirm === 'clear'
+                    ? 'Clear Chat'
+                    : menuConfirm === 'block'
+                      ? isBlockedByMe
+                        ? 'Unblock'
+                        : 'Block'
+                      : 'Submit Report'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

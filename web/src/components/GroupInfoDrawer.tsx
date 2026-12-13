@@ -2,17 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
+  ArrowLeft,
   BellOff,
   Camera,
   CheckCircle2,
+  Download,
+  Image as ImageIcon,
   LogOut,
   Pin,
   Search,
   Shield,
+  Trash2,
   UserMinus,
   UserPlus,
 } from 'lucide-react';
 import { Avatar, Badge, Button, Input } from '../design-system/components';
+import {
+  MediaLinksDocsPreviewCard,
+  type MediaGalleryTab,
+} from './ChatMediaGallery';
 import {
   addGroupMembers,
   leaveGroupChat,
@@ -21,8 +29,11 @@ import {
   setGroupAdminRole,
   updateGroupDetails,
 } from '../firebase/chatService';
+import { timestampToMillis } from '../firebase/formatTime';
+import { resolveWallpaperAppearance } from '../firebase/wallpapers';
 import type {
   ChatDocument,
+  ChatMessage,
   ComputedPresence,
   UserChatPrefs,
   UserProfile,
@@ -34,6 +45,13 @@ interface GroupInfoDrawerProps {
   peersByUid: Record<string, UserProfile>;
   presenceByUid: Record<string, ComputedPresence>;
   prefs: UserChatPrefs | undefined;
+  onBack: () => void;
+  onOpenWallpaper: () => void;
+  onOpenMediaGallery: (initialTab?: MediaGalleryTab) => void;
+  onQuickViewMedia: (msg: ChatMessage) => void;
+  onOpenSearch: () => void;
+  onExportChat: () => void;
+  onClearChat: () => Promise<void>;
   onTogglePin: () => void;
   onToggleMute: () => void;
   onToggleArchive: () => void;
@@ -46,6 +64,13 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
   peersByUid,
   presenceByUid,
   prefs,
+  onBack,
+  onOpenWallpaper,
+  onOpenMediaGallery,
+  onQuickViewMedia,
+  onOpenSearch,
+  onExportChat,
+  onClearChat,
   onTogglePin,
   onToggleMute,
   onToggleArchive,
@@ -59,7 +84,10 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
   const [addQuery, setAddQuery] = useState('');
   const [candidates, setCandidates] = useState<UserProfile[]>([]);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<null | 'clear' | 'leave'>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const clearedAtMs = timestampToMillis(prefs?.clearedAt);
+  const wallpaperInfo = resolveWallpaperAppearance(prefs);
 
   useEffect(() => {
     setName(chat.name ?? '');
@@ -162,20 +190,47 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
     }
   };
 
-  const handleLeaveGroup = async () => {
+  const handleConfirmedAction = async () => {
     setFeedback(null);
     try {
-      await leaveGroupChat(chat.chatId, currentUid);
-      onLeftGroup();
+      if (confirmAction === 'clear') {
+        await onClearChat();
+        setFeedback({ kind: 'ok', text: 'Chat history cleared for your account.' });
+        setConfirmAction(null);
+      } else if (confirmAction === 'leave') {
+        await leaveGroupChat(chat.chatId, currentUid);
+        setConfirmAction(null);
+        onLeftGroup();
+      }
     } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to leave group.' });
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
     }
   };
 
   return (
-    <aside className="nx-inspector" aria-label="Group information">
-      {/* Group Hero */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+    <section className="nx-subview-panel" aria-label="Group information">
+      <header className="nx-subview-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            className="nx-icon-btn"
+            onClick={onBack}
+            aria-label="Back to conversation"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 700, color: 'var(--nx-text-primary)' }}>
+            Group Info
+          </h2>
+        </div>
+      </header>
+
+      <div className="nx-subview-body">
+        {/* Group Hero */}
+        <div
+          className="nx-info-card"
+          style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '20px 16px' }}
+        >
         <Avatar
           name={chat.name || 'Group'}
           photoUrl={chat.photoUrl}
@@ -259,6 +314,58 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
           <span>{feedback.text}</span>
         </div>
       )}
+
+      {/* Media, Links and Docs Preview */}
+      <MediaLinksDocsPreviewCard
+        chatId={chat.chatId}
+        clearedAtMs={clearedAtMs}
+        onOpenGallery={onOpenMediaGallery}
+        onQuickViewMedia={onQuickViewMedia}
+      />
+
+      {/* Chat Customization & Tools */}
+      <div className="nx-info-card" style={{ padding: 6 }}>
+        <button type="button" className="nx-info-row" onClick={onOpenWallpaper}>
+          <span className="nx-info-row-left">
+            <ImageIcon size={18} style={{ color: 'var(--nx-brand)' }} />
+            <span>
+              <div className="nx-info-row-title">Chat Wallpaper</div>
+              <div className="nx-info-row-sub">{wallpaperInfo.label}</div>
+            </span>
+          </span>
+        </button>
+        <button type="button" className="nx-info-row" onClick={onOpenSearch}>
+          <span className="nx-info-row-left">
+            <Search size={18} style={{ color: 'var(--nx-text-secondary)' }} />
+            <span>
+              <div className="nx-info-row-title">Search in Conversation</div>
+              <div className="nx-info-row-sub">Find messages in this group</div>
+            </span>
+          </span>
+        </button>
+        <button type="button" className="nx-info-row" onClick={onExportChat}>
+          <span className="nx-info-row-left">
+            <Download size={18} style={{ color: 'var(--nx-text-secondary)' }} />
+            <span>
+              <div className="nx-info-row-title">Export Chat</div>
+              <div className="nx-info-row-sub">Download readable text transcript</div>
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="nx-info-row nx-info-row-danger"
+          onClick={() => setConfirmAction('clear')}
+        >
+          <span className="nx-info-row-left">
+            <Trash2 size={18} />
+            <span>
+              <div className="nx-info-row-title">Clear Chat</div>
+              <div className="nx-info-row-sub">Clears message history only for you</div>
+            </span>
+          </span>
+        </button>
+      </div>
 
       {/* Admin Edit Group Name & Description */}
       {isAdmin ? (
@@ -407,15 +514,44 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
         })}
       </div>
 
-      {/* Leave Group */}
+      {/* Leave Group (Confirmation-Guarded) */}
       <Button
         variant="danger"
         fullWidth
         leftIcon={<LogOut size={15} />}
-        onClick={handleLeaveGroup}
+        onClick={() => setConfirmAction('leave')}
       >
         Leave Group
       </Button>
-    </aside>
+      </div>
+
+      {confirmAction && (
+        <div
+          className="nx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmAction(null)}
+        >
+          <div className="nx-modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+              {confirmAction === 'clear' ? 'Clear this group chat?' : `Leave "${chat.name}"?`}
+            </h3>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--nx-text-secondary)', lineHeight: 1.5 }}>
+              {confirmAction === 'clear'
+                ? 'Messages before now will be hidden only for your account. Other members keep their chat history.'
+                : 'You will stop receiving messages from this group unless an admin adds you back.'}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <Button variant="secondary" size="sm" onClick={() => setConfirmAction(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" size="sm" onClick={handleConfirmedAction}>
+                {confirmAction === 'clear' ? 'Clear Chat' : 'Leave Group'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 };
