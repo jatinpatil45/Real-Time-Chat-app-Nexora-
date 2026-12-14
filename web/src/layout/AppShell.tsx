@@ -28,15 +28,16 @@ import { mapFirebaseError, resendEmailVerification } from '../firebase/authServi
 import { hasChatActivity } from '../firebase/chatService';
 import type { ChatDocument, UserProfile } from '../firebase/types';
 import {
+  requestPendingServiceWorkerChat,
   subscribeForegroundMessages,
   subscribeServiceWorkerNavigation,
 } from '../firebase/messaging';
 import { useUserChats } from '../hooks/useUserChats';
-import type { AppRoute, AppSection } from '../navigation/useAppRoute';
+import type { AppRoute, AppSection, NavigateOptions } from '../navigation/useAppRoute';
 
 interface AppShellProps {
   route: AppRoute;
-  onNavigate: (section: AppSection, chatId?: string | null) => void;
+  onNavigate: (section: AppSection, chatId?: string | null, options?: NavigateOptions) => void;
 }
 
 interface IncomingToast {
@@ -202,11 +203,46 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
   const chatPrefsRef = useRef(chatPrefsById);
   chatPrefsRef.current = chatPrefsById;
 
+  // Guard against stale, deleted, or unauthorized chatIds after refresh or legacy link load
+  useEffect(() => {
+    if (loading || route.section !== 'messages' || !route.chatId) return undefined;
+    const existsInAuthorizedChats = chats.some((c) => c.chatId === route.chatId);
+    const matchesDraft = Boolean(draftPrivateChat && draftPrivateChat.chatId === route.chatId);
+    if (existsInAuthorizedChats || matchesDraft) return undefined;
+
+    const timer = window.setTimeout(() => {
+      onNavigate('messages', null, { replace: true });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [loading, route.section, route.chatId, chats, draftPrivateChat, onNavigate]);
+
+  // Select a conversation cleanly while preserving deterministic Browser Back/Forward history
+  const handleSelectChat = useCallback(
+    (nextChatId: string) => {
+      if (route.section === 'messages' && route.chatId === nextChatId) {
+        return;
+      }
+      const isDesktop =
+        typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches;
+      if (isDesktop && route.section === 'messages' && !route.chatId && selectedChat) {
+        if (selectedChat.chatId === nextChatId) {
+          onNavigate('messages', nextChatId, { replace: true });
+          return;
+        }
+        onNavigate('messages', selectedChat.chatId, { replace: true });
+      }
+      onNavigate('messages', nextChatId);
+    },
+    [route.section, route.chatId, selectedChat, onNavigate],
+  );
+
   // Handle Service Worker notification click deep-linking (opens the exact conversation)
   useEffect(() => {
-    return subscribeServiceWorkerNavigation((chatId) => {
+    const unsub = subscribeServiceWorkerNavigation((chatId) => {
       onNavigate('messages', chatId);
     });
+    requestPendingServiceWorkerChat();
+    return unsub;
   }, [onNavigate]);
 
   // Handle foreground FCM notifications (respects muted conversations & currently active chat)
@@ -346,7 +382,7 @@ export const AppShell: React.FC<AppShellProps> = ({ route, onNavigate }) => {
               chatPrefsById={chatPrefsById}
               selectedChatId={selectedChat?.chatId ?? null}
               loading={loading}
-              onSelectChat={(chatId) => onNavigate('messages', chatId)}
+              onSelectChat={handleSelectChat}
               onNewChatClick={() => onNavigate('contacts', null)}
               onNewGroupClick={() => setShowCreateGroup(true)}
             />

@@ -22,47 +22,69 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+// Holds a tapped notification's chatId briefly across cold-start openWindow('/messages')
+// so the address bar stays cleanly at /messages without exposing chatId.
+let pendingNotificationChat = null;
+
 messaging.onBackgroundMessage((payload) => {
   const title = payload.notification?.title || payload.data?.title || 'NEXORA';
   const body = payload.notification?.body || payload.data?.body || 'You have a new message';
   const chatId = payload.data?.chatId || '';
-  const targetUrl = payload.data?.clickAction || (chatId ? `/#/messages/${chatId}` : '/#/messages');
 
   self.registration.showNotification(title, {
     body,
     tag: chatId || 'nexora-general',
     renotify: true,
     data: {
-      url: targetUrl,
+      url: '/messages',
       chatId,
       messageId: payload.data?.messageId || '',
     },
   });
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'NEXORA_CONSUME_PENDING_CHAT') return;
+  if (!pendingNotificationChat) return;
+
+  const isFresh = Date.now() - pendingNotificationChat.at < 30000;
+  const chatId = isFresh ? pendingNotificationChat.chatId : '';
+  pendingNotificationChat = null;
+
+  if (chatId && event.source && typeof event.source.postMessage === 'function') {
+    event.source.postMessage({
+      type: 'NEXORA_OPEN_CHAT',
+      chatId,
+      url: '/messages',
+    });
+  }
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const chatId = event.notification.data?.chatId || '';
-  const targetUrl =
-    event.notification.data?.url || (chatId ? `/#/messages/${chatId}` : '/#/messages');
+  const cleanUrl = '/messages';
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
         if ('focus' in client) {
-          client.postMessage({
-            type: 'NEXORA_OPEN_CHAT',
-            chatId,
-            url: targetUrl,
-          });
-          if ('navigate' in client && typeof client.navigate === 'function') {
-            client.navigate(targetUrl).catch(() => {});
+          if (chatId) {
+            client.postMessage({
+              type: 'NEXORA_OPEN_CHAT',
+              chatId,
+              url: cleanUrl,
+            });
           }
           return client.focus();
         }
       }
+
+      if (chatId) {
+        pendingNotificationChat = { chatId, at: Date.now() };
+      }
       if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
+        return clients.openWindow(cleanUrl);
       }
       return undefined;
     }),

@@ -206,7 +206,7 @@ export async function subscribeForegroundMessages(
 
 /**
  * Listens for service worker notification-click deep-link messages to jump straight
- * to the tapped conversation without reloading the SPA.
+ * to the tapped conversation without exposing chatId in the browser URL.
  */
 export function subscribeServiceWorkerNavigation(
   onOpenChat: (chatId: string) => void,
@@ -224,4 +224,31 @@ export function subscribeServiceWorkerNavigation(
 
   navigator.serviceWorker.addEventListener('message', listener);
   return () => navigator.serviceWorker.removeEventListener('message', listener);
+}
+
+/**
+ * Asks the active service worker for any pending notification chatId from a cold-start
+ * notification click so `/messages` opens the target conversation with a clean URL.
+ */
+export function requestPendingServiceWorkerChat(): void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+
+  const sendConsume = (worker: ServiceWorker | null | undefined) => {
+    try {
+      worker?.postMessage({ type: 'NEXORA_CONSUME_PENDING_CHAT' });
+    } catch {
+      // Ignore transient service worker communication errors
+    }
+  };
+
+  if (navigator.serviceWorker.controller) {
+    sendConsume(navigator.serviceWorker.controller);
+    return;
+  }
+
+  navigator.serviceWorker.ready
+    .then((registration) => sendConsume(registration.active))
+    .catch(() => {});
 }

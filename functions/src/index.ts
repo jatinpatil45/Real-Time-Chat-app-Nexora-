@@ -239,7 +239,7 @@ export const onMessageCreated = onDocumentCreated(
     const title =
       chat.type === 'group' && chat.name ? `${senderName} in ${chat.name}` : senderName;
     const body = buildNotificationBody(message);
-    const webLink = `/#/messages/${chatId}`;
+    const webLink = '/messages';
 
     // Send in FCM multicast batches of up to 500 tokens
     let totalPruned = 0;

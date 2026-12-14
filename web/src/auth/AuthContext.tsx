@@ -9,6 +9,7 @@ import {
   unregisterCurrentWebDevice,
 } from '../firebase/messaging';
 import { startMultiDevicePresence } from '../firebase/presence';
+import { clearStoredChatId } from '../navigation/useAppRoute';
 import type { UserProfile } from '../firebase/types';
 
 interface AuthContextValue {
@@ -135,6 +136,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (currentUid) {
       await withTimeout(unregisterCurrentWebDevice(currentUid));
     }
+    clearStoredChatId();
     await logoutUser();
   }, [user]);
 
